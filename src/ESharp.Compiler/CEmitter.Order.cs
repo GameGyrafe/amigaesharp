@@ -475,14 +475,41 @@ internal sealed partial class CEmitter
     private static bool IsRefArgument(Operand o) => o.Kind == OperandKind.Argument && o.Arg is { } a && !a.RefKindKeyword.IsKind(SyntaxKind.None);
 
     /// <summary>Puts the planned operands into temporaries, in order, and makes the emitter use the temporaries for them.</summary>
-    private Spills Spill(IReadOnlyList<Operand?> ops, List<int> plan)
+    private Spills Spill(IReadOnlyList<Operand?> ops, List<int> plan, SyntaxNode? whole = null, bool statement = false)
     {
         var s = new Spills();
-        foreach (var i in plan) SpillOne(ops[i]!, s);
+        foreach (var i in plan)
+        {
+            var later = ops.Skip(i + 1).Any(x => x != null && Kind0(x) == Ev.Code);
+            SpillOne(ops[i]!, s, later ? (whole, statement) : null);
+        }
         return s;
     }
 
-    private void SpillOne(Operand o, Spills s)
+    /// <summary>
+    /// A string that a call returned, held in a temporary while a later operand runs code: the text may be one of the eight formatting
+    /// buffers, and that code can format eight more strings. It is copied into an array of the statement expression (the temporary
+    /// then points at the copy). The copy ends with the construct, so a construct whose own value could keep the pointer (a string, an
+    /// object, a struct) is refused, as is a statement (nowhere to end the copy that a case label could not jump into).
+    /// </summary>
+    private string? StringTemp(string t, string value, Operand o, ITypeSymbol type, (SyntaxNode? Whole, bool Statement)? later, SyntaxNode at)
+    {
+        if (type.SpecialType != SpecialType.System_String || later == null || Kind0(o) != Ev.Code) return null;
+        var whole = later.Value.Whole;
+        var result = whole is ExpressionSyntax we ? Model(we).GetTypeInfo(we).Type : null;
+        var safe = !later.Value.Statement && whole != null && (result == null || result.SpecialType is SpecialType.System_Void or SpecialType.System_Boolean or SpecialType.System_Char
+            or SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Int32 or SpecialType.System_UInt32
+            or SpecialType.System_Int64 or SpecialType.System_UInt64 || result.TypeKind == TypeKind.Enum);
+        if (!safe)
+        {
+            Unsupported(at, "a string that a call returns, next to a later operand that runs code, in a construct whose value could keep it (the text can be overwritten by strings that code formats, and a copy would end with the construct); put the call in its own statement first");
+            return null;
+        }
+        _usesStrCopy = true;
+        return $"const char *{t}_v = {value}; char {t}_b[es_copy_len({t}_v)]; {Decl(type, t, at)} = es_copy_to({t}_b, {t}_v); ";
+    }
+
+    private void SpillOne(Operand o, Spills s, (SyntaxNode? Whole, bool Statement)? later = null)
     {
         var t = $"_q{++_temp}";
         switch (o.Kind)
@@ -506,7 +533,7 @@ internal sealed partial class CEmitter
                 {
                     var type = param != null && !param.IsParams ? param.Type : ValueType(a.Expression);
                     if (type is IArrayTypeSymbol) { Unsupported(a, "an array argument next to arguments that run code"); return; }
-                    s.Pre.Append($"{Decl(type, t, a)} = {value}; ");
+                    s.Pre.Append(StringTemp(t, value, o, type, later, a) ?? $"{Decl(type, t, a)} = {value}; ");
                     if (!IsHandoverParameter(param))
                     {
                         _exprOverride[a.Expression] = t;
@@ -522,7 +549,7 @@ internal sealed partial class CEmitter
                 var type = ValueType(o.Expr);
                 if (type is IArrayTypeSymbol) { Unsupported(o.Expr, "an array operand next to operands that run code"); return; }
                 var value = Expr(o.Expr, top: true);
-                s.Pre.Append($"{Decl(type, t, o.Expr)} = {value}; ");
+                s.Pre.Append(StringTemp(t, value, o, type, later, o.Expr) ?? $"{Decl(type, t, o.Expr)} = {value}; ");
                 var e = o.Expr;
                 var stripped = Strip(e);
                 _exprOverride[e] = t;
@@ -558,7 +585,7 @@ internal sealed partial class CEmitter
         if (_ordered.Contains(node)) return null;
         var plan = OrderPlan(ops, out var flat);
         if (plan == null) return null;
-        var s = Spill(flat, plan);
+        var s = Spill(flat, plan, node);
         _ordered.Add(node);
         try { return $"({{ {s.Pre}{emit()}; }})"; }
         finally { _ordered.Remove(node); s.Done(); }
@@ -569,7 +596,7 @@ internal sealed partial class CEmitter
     {
         var plan = OrderPlan(ops, out var flat);
         if (plan == null) { emit(); return; }
-        var s = Spill(flat, plan);
+        var s = Spill(flat, plan, null, statement: true);
         try
         {
             Line(s.Pre.ToString().TrimEnd());
@@ -628,7 +655,7 @@ internal sealed partial class CEmitter
     /// x = v and x op= v: C# finds the place first (its object, its index), reads it for op=, then evaluates v. Where v runs code and the
     /// place can move, the address goes into a temporary first; for op= the old value too when v may change it.
     /// </summary>
-    private string? OrderedAssignment(AssignmentExpressionSyntax a, bool top, Func<string, string, string> combine)
+    private string? OrderedAssignment(AssignmentExpressionSyntax a, bool top, Func<string, Func<string>, string> combine)
     {
         if (_ordered.Contains(a) || !OrderRunsCode(a.Right)) return null;
         var touched = Touched(new[] { a.Right });
@@ -648,7 +675,7 @@ internal sealed partial class CEmitter
             else
             {
                 var v = $"_q{++_temp}";
-                sb.Append($"{Decl(type, v, a)} = *{p}; *{p} = {combine(v, Expr(a.Right, top: true))}; }})");
+                sb.Append($"{Decl(type, v, a)} = *{p}; *{p} = {combine(v, () => Expr(a.Right, top: true))}; }})");
             }
             return sb.ToString();
         }

@@ -563,6 +563,18 @@ fields nothing writes outside constructors stay in place. An interpolated string
 eight more strings cannot reuse its buffer before the call. A shape it cannot order is ES0099 (a delegate that `Heap.Free` or
 `+=` can change, called with named arguments next to code), never a different result.
 
+**Shifts and `string +=`:** `<<`, `>>` and `>>>` (and `<<=`, `>>=`, `>>>=`) on `int`, `uint`, `long` and `ulong` (smaller types
+promote to `int`, as in C#) do what C# does on every target: the count is masked by 31 (63 for `long` and `ulong`), so
+`x << 32` is `x << 0` and `x >> -1` is `x >> 31` (a constant count is masked when the C is made, any other count in the C),
+`>>>` shifts the bits of the unsigned value of the same width (no sign fill), and a left shift of a signed value wraps instead
+of being undefined as in C. `s += x` on a string is `s = s + x`: `x` can be a call, an interpolation, a concatenation, a char, a
+bool, an enum or a number, `s` a local, field, element or property, and the place is evaluated once. The result is formatted
+into one of the eight static string buffers like any concatenation (valid until eight more strings have been formatted, so a loop
+that appends keeps its text only while it runs). A string that a call returns and that has to wait in a temporary while a later
+argument or operand runs code (`Take(Name(), Count())`) is copied into an array of that construct, so code that formats eight
+strings cannot overwrite it; where the construct's own value could keep the pointer (it returns a string, an object or a struct,
+or the construct is a declaration) the shape is `ES0099`: put the call in its own statement first.
+
 **Attributes:** `[EntryPoint]`, `[AmigaLib("dos", offset)]` (a library vector), `[ChipRam]`, `[Interrupt]` (an exec interrupt
 server; `&M` is its address for `Interrupts.AddVBlank`; m68k and AROS, `ES0099` on PowerPC and sdl), `[InlineAsm("68020 code",
 Ppc = "...")]` (GCC inline asm with named register operands; the C# body is the fallback on other targets), `[HookEntry]`
