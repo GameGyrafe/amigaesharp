@@ -1599,9 +1599,10 @@ internal sealed partial class CEmitter
         var temps = arguments.Count > 0 && ArgumentsRunCode((ArgumentListSyntax)arguments[0].Parent!);
         var pre = new StringBuilder();
         var args = new List<string>();
-        for (var i = 0; i < arguments.Count; i++)
+        var inPlace = temps ? arguments.ToList() : ByPosition(arguments, invoke).ToList();   // named arguments only without temporaries
+        for (var i = 0; i < inPlace.Count; i++)
         {
-            var value1 = Argument(arguments[i], invoke);
+            var value1 = Argument(inPlace[i], invoke);
             if (!temps) { args.Add(value1); continue; }
             var a = $"_a{++_temp}";
             pre.Append($"{Decl(invoke.Parameters[i].Type, a, at)} = {value1}; ");
@@ -1747,8 +1748,18 @@ internal sealed partial class CEmitter
         if (IsSimple(ca.Expression) && (HoldsAroundCall(ca.Expression, invoke) || ArgumentsRunCode(inv.ArgumentList) && HoldsWhenShared(ca.Expression)))
             return HeldCall(Expr(ca.Expression, top: true), type, inv.ArgumentList.Arguments, invoke, ca, skipNull: true);
         var t = $"_d{++_temp}";
-        var args = inv.ArgumentList.Arguments.Select(a => Argument(a, invoke)).Prepend($"{t}.env");
-        return $"({{ {CType(type, ca)} {t} = {Expr(ca.Expression, top: true)}; if ({t}.fn != NULL) {t}.fn({string.Join(", ", args)}); }})";
+        var head = $"{CType(type, ca)} {t} = {Expr(ca.Expression, top: true)}; ";
+        // Issue #181: the delegate is loaded first; the arguments (run only when it is not null) in C# order.
+        var ops = ArgumentOperands(inv.ArgumentList.Arguments, invoke);
+        var plan = OrderPlan(ops);
+        var spills = plan == null ? null : Spill(ops, plan);
+        try
+        {
+            var args = ByPosition(inv.ArgumentList.Arguments, invoke).Select(a => Argument(a, invoke)).Prepend($"{t}.env");
+            var call = $"{t}.fn({string.Join(", ", args)});";
+            return spills == null ? $"({{ {head}if ({t}.fn != NULL) {call} }})" : $"({{ {head}if ({t}.fn != NULL) {{ {spills.Pre}{call} }} }})";
+        }
+        finally { spills?.Done(); }
     }
 
     /// <summary>The C runtime for heap closures and events (needs es_new).</summary>

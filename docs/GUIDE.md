@@ -551,6 +551,16 @@ from library classes that are not `[Extensible]`, `ToArray`/`ToList`, `foreach` 
 `GetEnumerator` types, delegates in struct fields. The exact list of emitter gaps is "Known limits of the emitter" in
 [STATUS.md](STATUS.md).
 
+**Evaluation order:** as in C#, left to right on every target: a call's receiver (or the delegate) before its arguments and
+the arguments in the order written (named ones too), the left operand of a binary operator before the right one, the place
+of an assignment (its object and index) before the value and, for `op=`, the old value before the value, the elements of an
+array, tuple or struct initializer in order, a `Take`/`Skip` count before the `Contains` value or `Aggregate` seed of the call
+after it, and `Enumerable.Range`'s start once. C leaves most of these orders open, so where two operands run code of your program
+(`M(Next(), Next())`), or one runs code and another reads something that code can change (`M(field, SetField())`,
+`field += Bump()`), E# evaluates the ones that come first into temporaries; constants, locals the code does not write and
+fields nothing writes outside constructors stay in place. A shape it cannot order is ES0099 (a delegate that `Heap.Free` or
+`+=` can change, called with named arguments next to code), never a different result.
+
 **Attributes:** `[EntryPoint]`, `[AmigaLib("dos", offset)]` (a library vector), `[ChipRam]`, `[Interrupt]` (an exec interrupt
 server; `&M` is its address for `Interrupts.AddVBlank`; m68k and AROS, `ES0099` on PowerPC and sdl), `[InlineAsm("68020 code",
 Ppc = "...")]` (GCC inline asm with named register operands; the C# body is the fallback on other targets), `[HookEntry]`

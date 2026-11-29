@@ -496,7 +496,8 @@ internal sealed partial class CEmitter
         string init = $"{decl} = {{0}};";
         Action<string, ITypeSymbol> sink;
         var pre = new List<string>();
-        var extra = (string?)null;
+        var terminalArgs = new List<ExpressionSyntax>();
+        Func<string>? deferred = null;   // the line that evaluates the Contains value or the Aggregate seed: after the chain's own counts (#181)
         ExpressionSyntax? aggregateFn = null;
 
         switch (m.Name)
@@ -538,8 +539,8 @@ internal sealed partial class CEmitter
                 sink = (c, _) => Line($"{R} = {c};");
                 break;
             case "Contains" when args.Count == 1:
-                extra = Expr(args[0].Expression, top: true);
-                pre.Add($"{Decl(elem, X, inv)} = {extra};");
+                terminalArgs.Add(args[0].Expression);
+                deferred = () => $"{Decl(elem, X, inv)} = {Expr(args[0].Expression, top: true)};";
                 init = $"{decl} = 0;";
                 if (elem.SpecialType == SpecialType.System_String)
                     sink = (c, _) => Line($"if ({StrEq(c, X)}) {{ {R} = 1; break; }}");   // strings match by the characters
@@ -553,7 +554,12 @@ internal sealed partial class CEmitter
                 var fn = args[^1].Expression;
                 aggregateFn = fn;
                 var seeded = args.Count == 2;
-                if (seeded) init = $"{decl} = {Expr(args[0].Expression, top: true)};";
+                if (seeded)
+                {
+                    terminalArgs.Add(args[0].Expression);
+                    deferred = () => $"{decl} = {Expr(args[0].Expression, top: true)};";
+                    init = "";
+                }
                 else pre.Add($"bool {H} = 0;");
                 sink = (c, _) =>
                 {
@@ -584,10 +590,13 @@ internal sealed partial class CEmitter
         return AsStatementExpression(() =>
         {
             var held = LinqSnapshots(StageFns(stages).Append(aggregateFn), scoped: false);
-            Line(init);
+            var spills = LinqPrelude(source, stages, terminalArgs, aggregateFn);
+            if (init.Length > 0) Line(init);
             foreach (var p in pre) Line(p);
+            if (deferred != null) Line(deferred());
             EmitLoop(source, stages, sink);
             foreach (var h in held) { Line($"es_frame_release({h}.env);"); _linqSnap.Remove(_linqSnap.First(kv => kv.Value == h).Key); }
+            spills.Done();
         }, R);
     }
 
@@ -599,6 +608,7 @@ internal sealed partial class CEmitter
         var block = StageFns(stages).Any(f => f != null && Unparen(f) is var u && IsSimple(u) && Model(u).GetTypeInfo(u).Type?.TypeKind == TypeKind.Delegate && HoldsWhenShared(u) && LinqReadFirst(u));
         if (block) { Line("{"); _indent++; }
         var held = LinqSnapshots(StageFns(stages), scoped: true);
+        var spills = LinqPrelude(source, stages, Array.Empty<ExpressionSyntax>(), fe.Statement);
         EmitLoop(source, stages, (cur, _) =>
         {
             Line("{");
@@ -609,6 +619,7 @@ internal sealed partial class CEmitter
             Line("}");
         });
         foreach (var h in held) _linqSnap.Remove(_linqSnap.First(kv => kv.Value == h).Key);
+        spills.Done();
         if (block) { _indent--; Line("}"); }
     }
 }
