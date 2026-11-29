@@ -795,7 +795,57 @@ internal sealed partial class CEmitter
     private static IEnumerable<ArgumentSyntax> ByPosition(SeparatedSyntaxList<ArgumentSyntax> args, IMethodSymbol m)
     {
         if (args.All(a => a.NameColon == null)) return args;
-        int Index(ArgumentSyntax a, int i) => a.NameColon == null ? i : m.Parameters.IndexOf(m.Parameters.FirstOrDefault(p => p.Name == a.NameColon.Name.Identifier.Text)!);
-        return args.Select((a, i) => (a, k: Index(a, i))).OrderBy(x => x.k).Select(x => x.a).ToList();
+        return args.Select((a, i) => (a, k: ParameterIndex(a, i, m))).OrderBy(x => x.k).Select(x => x.a).ToList();
+    }
+
+    /// <summary>The index of the parameter argument <paramref name="i"/> (written as <paramref name="a"/>) goes to.</summary>
+    private static int ParameterIndex(ArgumentSyntax a, int i, IMethodSymbol m) =>
+        a.NameColon == null ? i : m.Parameters.IndexOf(m.Parameters.FirstOrDefault(p => p.Name == a.NameColon.Name.Identifier.Text)!);
+
+    /// <summary>The optional parameters of <paramref name="m"/> that <paramref name="args"/> leaves out (not a params array).</summary>
+    private static List<IParameterSymbol> OmittedParameters(SeparatedSyntaxList<ArgumentSyntax> args, IMethodSymbol m)
+    {
+        var bound = new HashSet<int>(args.Select((a, i) => ParameterIndex(a, i, m)));
+        return m.Parameters.Where((p, k) => !bound.Contains(k) && p.IsOptional && !p.IsParams).ToList();
+    }
+
+    /// <summary>
+    /// The C arguments of a call in parameter order (see <see cref="ByPosition"/>). Issue #88: an optional parameter the call leaves out gets
+    /// its default value at the call site, as C# passes it (C has no default arguments); a default that cannot be written is ES0099.
+    /// </summary>
+    private IEnumerable<string> CallArgs(SeparatedSyntaxList<ArgumentSyntax> args, IMethodSymbol m, SyntaxNode at)
+    {
+        var omitted = OmittedParameters(args, m);
+        if (omitted.Count == 0) return ByPosition(args, m).Select(a => Argument(a, m));
+        if (m.Parameters.Any(p => p.IsParams))
+            return [Unsupported(at, $"a call of '{m.Name}' that leaves out optional arguments before its params array; pass them")];
+        var slots = new string?[m.Parameters.Length];
+        foreach (var (a, k) in ByPosition(args, m).Select(a => (a, k: ParameterIndex(a, args.IndexOf(a), m))))
+            slots[k] = Argument(a, m);
+        foreach (var p in omitted) slots[m.Parameters.IndexOf(p)] = DefaultArgument(p, at);   // not p.Ordinal: a reduced extension method counts its receiver there
+        return slots.Select(s => s ?? "0");
+    }
+
+    /// <summary>The C value of the default of optional parameter <paramref name="p"/>, passed for an argument a call leaves out (issue #88).</summary>
+    private string DefaultArgument(IParameterSymbol p, SyntaxNode at)
+    {
+        if (!p.HasExplicitDefaultValue)
+            return Unsupported(at, $"leaving out the argument of '{p.Name}', an optional parameter without a default value; pass it");
+        if (p.GetAttributes().Any(x => x.AttributeClass?.Name is "CallerMemberNameAttribute" or "CallerFilePathAttribute" or "CallerLineNumberAttribute" or "CallerArgumentExpressionAttribute"))
+            return Unsupported(at, $"leaving out the argument of '{p.Name}', a caller information parameter; pass it");
+        var type = p.Type;
+        if (type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T || p.ExplicitDefaultValue is decimal)
+            return Unsupported(at, $"leaving out the argument of '{p.Name}' (a default of type {type.ToDisplayString()}); pass it");
+        var value = p.ExplicitDefaultValue switch
+        {
+            // = null or = default: a zero of the parameter's C type (NULL for a class or string).
+            null when type.TypeKind == TypeKind.Struct && type.SpecialType == SpecialType.None || IsInterfaceType(type) || type.TypeKind == TypeKind.Delegate
+                => $"({CType(type, at)}){{0}}",
+            null => type.IsReferenceType ? "NULL" : "0",
+            var v when type.TypeKind == TypeKind.Enum => $"(({CType(type, at)}){ConstantLiteral(v, ((INamedTypeSymbol)type).EnumUnderlyingType!)})",
+            var v => ConstantLiteral(v, type),
+        };
+        // An 'in' parameter takes an address: a temporary, as Argument does for an 'in' argument that is not a variable.
+        return p.RefKind is RefKind.In or RefKind.RefReadOnlyParameter ? $"&(({CType(type, at)}[1]){{ {value} }})[0]" : value;
     }
 }
