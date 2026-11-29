@@ -221,11 +221,31 @@ r = Take(Fmt(7), T(5)); Check(r == 105, ""a returned string, then a call that fo
     }
 
     [Fact]
-    public void A_returned_string_that_the_construct_could_keep_is_ES0099()
+    public void A_returned_string_in_a_construct_whose_value_keeps_it_is_copied_too()
     {
         var members = ReturnedMembers.Replace("XX", Nine);
-        var r = Compile(Program(members + Check, @"string p = Pick(Fmt(7), Fmt9()); Check(p == ""ret7"", ""kept"");"));
-        Assert.Contains("ES0099", ErrorIds(r));
-        Assert.Contains(r.Diagnostics, d => d.Id == "ES0099" && d.GetMessage().Contains("a string that a call returns"));
+        const string body = @"
+string p = Pick(Fmt(7), Fmt9()); Check(p == ""ret7"", ""a string result"");
+string q = Pick(Fmt(7), T(5)); Check(q == ""ret7"", ""a string result, later code formats nothing"");
+Foo f = new Foo(Fmt(7), Fmt9()); Check(f.N == ""ret7"", ""a constructor argument""); Heap.Free(ref f);
+";
+        RunBoth(members + "public class Foo { public string N; public Foo(string n, int c) { N = n; } }\n", body);
+    }
+
+    private const string KeepMembers = @"
+static string Name() { return ""literal-name""; }
+static int Count() { return 3; }
+static string stored;
+static void Set(string n, int c) { stored = n; }
+static int Clobber(int d) { if (d == 0) return 0; int x = Clobber(d - 1); string pad = $""pad{d}{x}""; return pad.Length > 0 ? 1 : 0; }
+";
+
+    [Fact]
+    public void A_literal_returned_string_that_the_callee_keeps_stays_valid()
+    {
+        const string body = @"
+Set(Name(), Count()); int z = Clobber(5); Check(z == 1 && stored == ""literal-name"", ""a literal kept by the callee"");
+";
+        RunBoth(KeepMembers, body);
     }
 }

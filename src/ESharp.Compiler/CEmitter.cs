@@ -473,13 +473,6 @@ internal sealed partial class CEmitter
             result.AppendLine("#define ES_IDX(i, n) es_idx((i), (n), __FILE__, __LINE__)");
             result.AppendLine();
         }
-        if (_usesStrCopy)
-        {
-            // A copy of a string that a call returned, kept in an array of the construct while later code formats strings (issue #184).
-            result.AppendLine("static __attribute__((unused)) int32_t es_copy_len(const char *s) { int32_t n = 1; if (s != NULL) while (s[n - 1]) n++; return n; }");
-            result.AppendLine("static __attribute__((unused)) const char *es_copy_to(char *b, const char *s) { int32_t n = 0; if (s == NULL) return NULL; while ((b[n] = s[n])) n++; return b; }");
-            result.AppendLine();
-        }
         if (_usesStrSearch)
         {
             // string.IndexOf/LastIndexOf/Contains/StartsWith/EndsWith: ordinal, byte by byte, no exceptions (null counts as ""; a null
@@ -555,6 +548,9 @@ internal sealed partial class CEmitter
                 RuntimeState("char es_fmt_buf[8][128];"),
                 RuntimeState("int es_fmt_index;"),
                 SplitHelper + "char *es_fmt_begin(void) { char *b = es_fmt_buf[es_fmt_index]; es_fmt_index = (es_fmt_index + 1) & 7; return b; }",
+                // A string that a call returned, held across code that may format more strings (issue #184): only text in the ring is copied.
+                _usesStrCopy ? "static __attribute__((unused)) int es_in_ring(const char *s) { return (uintptr_t)s >= (uintptr_t)es_fmt_buf && (uintptr_t)s < (uintptr_t)es_fmt_buf + sizeof(es_fmt_buf); }" : "",
+                _usesStrCopy ? "static __attribute__((unused)) const char *es_copy_to(char *b, const char *s) { int32_t n = 0; while ((b[n] = s[n])) n++; return b; }" : "",
                 // s.Substring(start[, count]) copies into the same ring as interpolation; out-of-range arguments are clamped (no exceptions).
                 "static __attribute__((unused)) const char *es_substr(const char *s, int32_t start, int32_t count)",
                 "{",

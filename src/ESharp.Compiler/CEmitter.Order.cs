@@ -35,6 +35,7 @@ internal sealed partial class CEmitter
     private sealed class Spills
     {
         public readonly StringBuilder Pre = new();
+        public readonly StringBuilder Post = new();
         public readonly List<Action> Undo = new();
         public void Done() { foreach (var u in Undo) u(); Undo.Clear(); }
     }
@@ -410,6 +411,10 @@ internal sealed partial class CEmitter
         var spill = new List<int>();
         for (var i = 0; i < last; i++)
             if (kinds[i] != Ev.Stable && (lastToo || !SameString(i, last))) spill.Add(i);
+        // A returned string put in a temporary is put back into the ring after the last temporary; the last code-running operand
+        // would then run after that and could format over it, so it goes into a temporary too.
+        if (!lastToo && spill.Any(i => ops[i] is { Kind: not OperandKind.ReceiverAddress } so && !IsRefArgument(so) && Kind0(so) == Ev.Code && ValueType(so.Expr).SpecialType == SpecialType.System_String))
+            lastToo = true;
         if (lastToo) spill.Add(last);
         return spill.Count == 0 ? null : spill;
     }
@@ -481,35 +486,28 @@ internal sealed partial class CEmitter
         foreach (var i in plan)
         {
             var later = ops.Skip(i + 1).Any(x => x != null && Kind0(x) == Ev.Code);
-            SpillOne(ops[i]!, s, later ? (whole, statement) : null);
+            SpillOne(ops[i]!, s, later);
         }
+        s.Pre.Append(s.Post);
         return s;
     }
 
     /// <summary>
-    /// A string that a call returned, held in a temporary while a later operand runs code: the text may be one of the eight formatting
-    /// buffers, and that code can format eight more strings. It is copied into an array of the statement expression (the temporary
-    /// then points at the copy). The copy ends with the construct, so a construct whose own value could keep the pointer (a string, an
-    /// object, a struct) is refused, as is a statement (nowhere to end the copy that a case label could not jump into).
+    /// A string that a call returned, held in a temporary while a later operand runs code: when it is text in one of the eight
+    /// formatting buffers (at most 128 bytes) that code could format eight more strings over it. Such text is copied into a fixed
+    /// array of the construct and, after the last temporary, back into a fresh buffer of the ring, which the temporary then points at
+    /// just before the call (a literal or other stable string is passed on as it is, so a callee that keeps it keeps a valid pointer).
     /// </summary>
-    private string? StringTemp(string t, string value, Operand o, ITypeSymbol type, (SyntaxNode? Whole, bool Statement)? later, SyntaxNode at)
+    private string? StringTemp(string t, string value, Operand o, ITypeSymbol type, Spills s, bool later, SyntaxNode at)
     {
-        if (type.SpecialType != SpecialType.System_String || later == null || Kind0(o) != Ev.Code) return null;
-        var whole = later.Value.Whole;
-        var result = whole is ExpressionSyntax we ? Model(we).GetTypeInfo(we).Type : null;
-        var safe = !later.Value.Statement && whole != null && (result == null || result.SpecialType is SpecialType.System_Void or SpecialType.System_Boolean or SpecialType.System_Char
-            or SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Int32 or SpecialType.System_UInt32
-            or SpecialType.System_Int64 or SpecialType.System_UInt64 || result.TypeKind == TypeKind.Enum);
-        if (!safe)
-        {
-            Unsupported(at, "a string that a call returns, next to a later operand that runs code, in a construct whose value could keep it (the text can be overwritten by strings that code formats, and a copy would end with the construct); put the call in its own statement first");
-            return null;
-        }
+        if (type.SpecialType != SpecialType.System_String || !later || Kind0(o) != Ev.Code) return null;
         _usesStrCopy = true;
-        return $"const char *{t}_v = {value}; char {t}_b[es_copy_len({t}_v)]; {Decl(type, t, at)} = es_copy_to({t}_b, {t}_v); ";
+        _usesFmt = true;
+        s.Post.Append($"if ({t}_r) {t} = es_copy_to(es_fmt_begin(), {t}_b); ");
+        return $"const char *{t}_v = {value}; char {t}_b[128]; int {t}_r = es_in_ring({t}_v); if ({t}_r) es_copy_to({t}_b, {t}_v); {Decl(type, t, at)} = {t}_v; ";
     }
 
-    private void SpillOne(Operand o, Spills s, (SyntaxNode? Whole, bool Statement)? later = null)
+    private void SpillOne(Operand o, Spills s, bool later = false)
     {
         var t = $"_q{++_temp}";
         switch (o.Kind)
@@ -533,7 +531,7 @@ internal sealed partial class CEmitter
                 {
                     var type = param != null && !param.IsParams ? param.Type : ValueType(a.Expression);
                     if (type is IArrayTypeSymbol) { Unsupported(a, "an array argument next to arguments that run code"); return; }
-                    s.Pre.Append(StringTemp(t, value, o, type, later, a) ?? $"{Decl(type, t, a)} = {value}; ");
+                    s.Pre.Append(StringTemp(t, value, o, type, s, later, a) ?? $"{Decl(type, t, a)} = {value}; ");
                     if (!IsHandoverParameter(param))
                     {
                         _exprOverride[a.Expression] = t;
@@ -549,7 +547,7 @@ internal sealed partial class CEmitter
                 var type = ValueType(o.Expr);
                 if (type is IArrayTypeSymbol) { Unsupported(o.Expr, "an array operand next to operands that run code"); return; }
                 var value = Expr(o.Expr, top: true);
-                s.Pre.Append(StringTemp(t, value, o, type, later, o.Expr) ?? $"{Decl(type, t, o.Expr)} = {value}; ");
+                s.Pre.Append(StringTemp(t, value, o, type, s, later, o.Expr) ?? $"{Decl(type, t, o.Expr)} = {value}; ");
                 var e = o.Expr;
                 var stripped = Strip(e);
                 _exprOverride[e] = t;

@@ -571,9 +571,9 @@ of being undefined as in C. `s += x` on a string is `s = s + x`: `x` can be a ca
 bool, an enum or a number, `s` a local, field, element or property, and the place is evaluated once. The result is formatted
 into one of the eight static string buffers like any concatenation (valid until eight more strings have been formatted, so a loop
 that appends keeps its text only while it runs). A string that a call returns and that has to wait in a temporary while a later
-argument or operand runs code (`Take(Name(), Count())`) is copied into an array of that construct, so code that formats eight
-strings cannot overwrite it; where the construct's own value could keep the pointer (it returns a string, an object or a struct,
-or the construct is a declaration) the shape is `ES0099`: put the call in its own statement first.
+argument or operand runs code (`Take(Name(), Count())`) is saved when it is text in one of the eight buffers (at most 128
+bytes) and put back into a fresh buffer just before the call, so code that formats eight strings cannot overwrite it; a literal or
+other stable string is passed on as it is, so a callee that keeps it keeps a valid pointer.
 
 **Attributes:** `[EntryPoint]`, `[AmigaLib("dos", offset)]` (a library vector), `[ChipRam]`, `[Interrupt]` (an exec interrupt
 server; `&M` is its address for `Interrupts.AddVBlank`; m68k and AROS, `ES0099` on PowerPC and sdl), `[InlineAsm("68020 code",
