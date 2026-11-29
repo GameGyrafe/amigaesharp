@@ -1751,8 +1751,8 @@ internal sealed partial class CEmitter
         var head = $"{CType(type, ca)} {t} = {Expr(ca.Expression, top: true)}; ";
         // Issue #181: the delegate is loaded first; the arguments (run only when it is not null) in C# order.
         var ops = ArgumentOperands(inv.ArgumentList.Arguments, invoke);
-        var plan = OrderPlan(ops);
-        var spills = plan == null ? null : Spill(ops, plan);
+        var plan = OrderPlan(ops, out var flat);
+        var spills = plan == null ? null : Spill(flat, plan);
         try
         {
             var args = ByPosition(inv.ArgumentList.Arguments, invoke).Select(a => Argument(a, invoke)).Prepend($"{t}.env");

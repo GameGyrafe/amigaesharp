@@ -205,6 +205,40 @@ log = 0; var ord = data.OrderBy(x => -x).Take(T(2)).Sum(); Check(ord == 9 && log
     }
 
     [Fact]
+    public void Formatted_strings_are_not_kept_in_a_buffer_that_later_operands_reuse()
+    {
+        // Interpolated and concatenated text lives in one of eight static buffers. Code that formats nine strings between the
+        // formatting and the call reuses that buffer, so the string must be formatted after such code (its holes read first, in order).
+        const string members = @"
+static int v = 3;
+static string w = ""x"";
+static int Fmt9() { int n = 0; for (int i = 0; i < 9; i++) { var t = $""zz{i}zz""; n += t.Length; } v = 7; w = ""y""; return n > 0 ? 1 : 0; }
+static int Len2(string s, int k) { return s.Length * 10 + k; }
+static bool Is(string s, int k, string want) { return s == want && k == 1; }
+static bool Isr(int k, string s, string want) { return s == want && k == 1; }
+static int fv;
+static int Bump(int k) { log = log * 10 + k; fv++; return k; }
+static bool Is3(string s, int f, string want, int wantF) { return s == want && f == wantF; }
+";
+        const string body = @"
+v = 3; var r = Len2($""abc{v}"", Fmt9()); Check(r == 41, ""an interpolation of a written field, then code that formats nine strings"");
+v = 3; Check(Is($""abc{v}"", Fmt9(), ""abc3""), ""its text is the one before the code ran"");
+int a = 5; Check(Is($""abc{a}"", Fmt9(), ""abc5""), ""an interpolation of a local, then the code"");
+w = ""x""; Check(Is(""ab"" + w, Fmt9(), ""abx""), ""a concatenation of a written field, then the code"");
+log = 0; Check(Is($""{T(1)}{S(2)}"", Fmt9(), ""1b"") && log == 12, ""holes that run code, then the code"");
+v = 3; Check(Isr(Fmt9(), $""abc{v}"", ""abc7""), ""the code, then an interpolation of what it wrote"");
+a = 4; Check(Isr(Fmt9(), $""abc{a}"", ""abc4""), ""the code, then an interpolation of a local"");
+log = 0; Check(Is($""p{T(1)}"" + $""q{S(2)}"", Fmt9(), ""p1qb"") && log == 12, ""a concatenation of interpolations, then the code"");
+fv = 0; log = 0; Check(Is3($""{T(1)}{Bump(2)}"", fv, ""12"", 1) && log == 12, ""holes in order, then a field the last hole wrote"");
+log = 0; Check(Is($""{T(1)}{S(2)}"", 1, ""1b"") && log == 12, ""holes that run code, alone"");
+";
+        RunBoth(members, body, "an interpolation of a written field, then code that formats nine strings", "its text is the one before the code ran",
+            "an interpolation of a local, then the code", "a concatenation of a written field, then the code", "holes that run code, then the code",
+            "the code, then an interpolation of what it wrote", "the code, then an interpolation of a local", "a concatenation of interpolations, then the code",
+            "holes in order, then a field the last hole wrote", "holes that run code, alone");
+    }
+
+    [Fact]
     public void Operands_that_run_no_code_keep_the_direct_form()
     {
         const string members = @"

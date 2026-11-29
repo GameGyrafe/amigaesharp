@@ -3476,18 +3476,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
             var folded = Model(b).GetConstantValue(b);
             if (folded.HasValue && folded.Value is string constant) return CString(constant);
             if (!b.IsKind(SyntaxKind.AddExpression)) return Unsupported(b, "string operator");
-            var leaves = new List<ExpressionSyntax>();
-            void Flatten(ExpressionSyntax x)
-            {
-                if (x is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AddExpression } inner && Model(inner).GetTypeInfo(inner).Type?.SpecialType == SpecialType.System_String
-                    && !Model(inner).GetConstantValue(inner).HasValue)
-                {
-                    Flatten(inner.Left);
-                    Flatten(inner.Right);
-                }
-                else leaves.Add(x);
-            }
-            Flatten(b);
+            var leaves = ConcatLeaves(b);
             return FormatParts(b, leaves.Select(l => (l, (ExpressionSyntax?)null, (string?)null)).ToList(), leaves.Select(l => ((string?)null, (string?)null)).ToList());
         }
 
@@ -3626,6 +3615,24 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
         var value = IsHeapClass(type) ? $"({CType(type, a)})({Expr(a.Right, top: true)})" : Expr(a.Right, top: true);
         var set = $"if ({Cond(test)}) {target} = {value};";
         return IsStatementContext(a) ? $"({{ {set} }})" : $"({{ {set} {target}; }})";
+    }
+
+    /// <summary>The pieces of a string concatenation a + b + c, left to right (constant sub-sums stay one piece).</summary>
+    private List<ExpressionSyntax> ConcatLeaves(BinaryExpressionSyntax b)
+    {
+        var leaves = new List<ExpressionSyntax>();
+        void Flatten(ExpressionSyntax x)
+        {
+            if (x is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AddExpression } inner && Model(inner).GetTypeInfo(inner).Type?.SpecialType == SpecialType.System_String
+                && !Model(inner).GetConstantValue(inner).HasValue)
+            {
+                Flatten(inner.Left);
+                Flatten(inner.Right);
+            }
+            else leaves.Add(x);
+        }
+        Flatten(b);
+        return leaves;
     }
 
     /// <summary>

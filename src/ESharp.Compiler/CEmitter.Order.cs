@@ -24,11 +24,12 @@ internal sealed partial class CEmitter
     /// state code can change (a field that is written, an array element), or runs code of the program (a call, an assignment, ...).</summary>
     private enum Ev { Stable, State, Code }
 
-    private enum OperandKind { Value, Argument, ReceiverAddress }
+    private enum OperandKind { Value, Argument, ReceiverAddress, Formatted }
 
     /// <summary>One operand of a construct, in C# evaluation order: a value (Expr), a call argument (Argument, with ref/out as the
-    /// address), or the address a struct instance method is called on (ReceiverOf).</summary>
-    private sealed record Operand(ExpressionSyntax Expr, OperandKind Kind, ArgumentSyntax? Arg = null, IMethodSymbol? Method = null, SyntaxNode? At = null, string? Name = null);
+    /// address), the address a struct instance method is called on (ReceiverOf), or where an interpolated string or a string
+    /// concatenation is formatted (Formatted: its holes are the operands from First up to it; it is never put in a temporary).</summary>
+    private sealed record Operand(ExpressionSyntax Expr, OperandKind Kind, ArgumentSyntax? Arg = null, IMethodSymbol? Method = null, SyntaxNode? At = null, string? Name = null, int First = -1);
 
     /// <summary>The temporaries of one ordered construct: their declarations in order, and the overrides to drop afterwards.</summary>
     private sealed class Spills
@@ -134,7 +135,7 @@ internal sealed partial class CEmitter
             case IInterpolatedStringOperation s:
             {
                 // Formatting runs no code of the program (it fills a static buffer): it reads its holes.
-                var k = Ev.State;
+                var k = Ev.Stable;
                 foreach (var part in s.Parts)
                     if (part is IInterpolationOperation i)
                     {
@@ -380,10 +381,14 @@ internal sealed partial class CEmitter
 
     /// <summary>
     /// Which operands go into temporaries, in order: every operand before the last code-running one that runs code or reads state, and
-    /// the last code-running one too when a state-reading operand follows it. Null when the direct form is already in C# order.
+    /// the last code-running one too when a state-reading operand follows it, or a string formatted outside it. Null when the direct
+    /// form is already in C# order. The indices are into <paramref name="flat"/>: <paramref name="ops"/> with each interpolated string
+    /// and string concatenation replaced by its holes and a Formatted operand (see <see cref="FlattenFormatted"/>).
     /// </summary>
-    private List<int>? OrderPlan(IReadOnlyList<Operand?> ops)
+    private List<int>? OrderPlan(IReadOnlyList<Operand?> input, out IReadOnlyList<Operand?> flat)
     {
+        var ops = FlattenFormatted(input);
+        flat = ops;
         var code = new List<int>();
         for (var i = 0; i < ops.Count; i++)
             if (ops[i] is { } o && Kind0(o) == Ev.Code) code.Add(i);
@@ -393,18 +398,78 @@ internal sealed partial class CEmitter
         for (var i = 0; i < ops.Count; i++)
             kinds[i] = ops[i] is not { } o ? Ev.Stable : code.Contains(i) ? Ev.Code : KindOf(o, touched);
         var last = code[^1];
+        // The holes of one formatted string are evaluated in order where it is formatted, so operands in the same string as the last
+        // code-running one need no temporaries unless that one does.
+        var strings = Enumerable.Range(0, ops.Count).Where(j => ops[j] is { Kind: OperandKind.Formatted }).Select(j => (First: ops[j]!.First, End: j)).ToList();
+        bool SameString(int a, int b) => strings.Any(r => a >= r.First && a < r.End && b >= r.First && b < r.End);
+        // The last one goes first too when a state-reading operand outside its string follows it, and when a formatted string does
+        // not contain it: the text is one of eight static buffers, and C could run the code after the formatting (code that formats
+        // eight more strings reuses the buffer).
+        var lastToo = Enumerable.Range(last + 1, ops.Count - last - 1).Any(j => kinds[j] == Ev.State && !SameString(j, last))
+            || strings.Any(r => last < r.First || last >= r.End);
         var spill = new List<int>();
         for (var i = 0; i < last; i++)
-            if (kinds[i] != Ev.Stable) spill.Add(i);
-        for (var j = last + 1; j < ops.Count; j++)
-            if (kinds[j] == Ev.State) { spill.Add(last); break; }
+            if (kinds[i] != Ev.Stable && (lastToo || !SameString(i, last))) spill.Add(i);
+        if (lastToo) spill.Add(last);
         return spill.Count == 0 ? null : spill;
     }
 
-    private Ev Kind0(Operand o) => o.Kind == OperandKind.ReceiverAddress || IsRefArgument(o) ? ClassifyAddress(o.Expr, null) is Ev.Code ? Ev.Code : Ev.Stable
+    /// <summary>
+    /// The operands with each interpolated string and string concatenation (by value) replaced by its holes, in order (themselves
+    /// flattened), and then a Formatted operand for the formatting. The text is formatted into one of eight static buffers that later
+    /// formatting reuses, so it is never put in a temporary ahead of code: its holes are, where they must be, and it is formatted in
+    /// the construct (issue #181 review).
+    /// </summary>
+    private List<Operand?> FlattenFormatted(IReadOnlyList<Operand?> ops)
+    {
+        if (!ops.Any(o => o != null && FormattedString(o) != null)) return ops as List<Operand?> ?? ops.ToList();
+        var flat = new List<Operand?>();
+        void Add(Operand o)
+        {
+            if (FormattedString(o) is not { } holes) { flat.Add(o); return; }
+            var first = flat.Count;
+            foreach (var h in holes) Add(new Operand(h, OperandKind.Value));
+            flat.Add(new Operand(o.Expr, OperandKind.Formatted, First: first));
+        }
+        foreach (var o in ops)
+            if (o == null) flat.Add(null);
+            else Add(o);
+        return flat;
+    }
+
+    /// <summary>The holes of an operand that is an interpolated string or a string concatenation formatted at run time, else null.</summary>
+    private List<ExpressionSyntax>? FormattedString(Operand o)
+    {
+        if (o.Kind is not (OperandKind.Value or OperandKind.Argument) || IsRefArgument(o) || IsOverridden(o.Expr)) return null;
+        if (Model(o.Expr).GetConversion(o.Expr).IsUserDefined) return null;
+        var s = Strip(o.Expr);
+        if (!ReferenceEquals(s, o.Expr) && (IsOverridden(s) || Model(s).GetConversion(s).IsUserDefined)) return null;
+        if (Model(s).GetConstantValue(s).HasValue) return null;
+        switch (s)
+        {
+            case InterpolatedStringExpressionSyntax interp:
+            {
+                var holes = new List<ExpressionSyntax>();
+                foreach (var c in interp.Contents)
+                    if (c is InterpolationSyntax i)
+                    {
+                        holes.Add(i.Expression);
+                        if (i.AlignmentClause != null) holes.Add(i.AlignmentClause.Value);
+                    }
+                return holes;
+            }
+            case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AddExpression } b when Model(b).GetTypeInfo(b).Type?.SpecialType == SpecialType.System_String
+                && Model(b).GetSymbolInfo(b).Symbol is not IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator }:
+                return ConcatLeaves(b);
+            default:
+                return null;
+        }
+    }
+
+    private Ev Kind0(Operand o) => o.Kind == OperandKind.Formatted ? Ev.Stable : o.Kind == OperandKind.ReceiverAddress || IsRefArgument(o) ? ClassifyAddress(o.Expr, null) is Ev.Code ? Ev.Code : Ev.Stable
         : IsOverridden(o.Expr) ? Ev.Stable : Classify(o.Expr, null) is Ev.Code ? Ev.Code : Ev.Stable;
 
-    private Ev KindOf(Operand o, HashSet<ISymbol> touched) =>
+    private Ev KindOf(Operand o, HashSet<ISymbol> touched) => o.Kind == OperandKind.Formatted ? Ev.Stable :
         o.Kind == OperandKind.ReceiverAddress || IsRefArgument(o) ? ClassifyAddress(o.Expr, touched) : Classify(o.Expr, touched);
 
     private static bool IsRefArgument(Operand o) => o.Kind == OperandKind.Argument && o.Arg is { } a && !a.RefKindKeyword.IsKind(SyntaxKind.None);
@@ -491,9 +556,9 @@ internal sealed partial class CEmitter
     private string? InOrder(SyntaxNode node, IReadOnlyList<Operand?> ops, Func<string> emit)
     {
         if (_ordered.Contains(node)) return null;
-        var plan = OrderPlan(ops);
+        var plan = OrderPlan(ops, out var flat);
         if (plan == null) return null;
-        var s = Spill(ops, plan);
+        var s = Spill(flat, plan);
         _ordered.Add(node);
         try { return $"({{ {s.Pre}{emit()}; }})"; }
         finally { _ordered.Remove(node); s.Done(); }
@@ -502,9 +567,9 @@ internal sealed partial class CEmitter
     /// <summary>The same for a statement (a declaration, a constructor initializer): the temporaries are statements before it.</summary>
     private void InOrderStatement(IReadOnlyList<Operand?> ops, Action emit)
     {
-        var plan = OrderPlan(ops);
+        var plan = OrderPlan(ops, out var flat);
         if (plan == null) { emit(); return; }
-        var s = Spill(ops, plan);
+        var s = Spill(flat, plan);
         try
         {
             Line(s.Pre.ToString().TrimEnd());
@@ -533,7 +598,7 @@ internal sealed partial class CEmitter
                 // HeldCall loads the delegate first and puts arguments that run code into temporaries in order; it cannot do that with
                 // ref, out or named arguments.
                 if (ArgumentsRunCode(inv.ArgumentList)) return null;
-                return OrderPlan(ArgumentOperands(args, m)) == null ? null
+                return OrderPlan(ArgumentOperands(args, m), out _) == null ? null
                     : Unsupported(inv, "a call of this delegate with ref, out or named arguments next to arguments that run code (C# order not kept); put those arguments in locals first");
             }
             ops.Add(new Operand(callee, OperandKind.Value));
@@ -609,7 +674,7 @@ internal sealed partial class CEmitter
         var isIndexer = Model(ea).GetSymbolInfo(ea).Symbol is IPropertySymbol { IsIndexer: true } && recvType is INamedTypeSymbol { TypeKind: TypeKind.Struct } && !IsSpan(recvType);
         var ops = new List<Operand?> { new Operand(ea.Expression, isIndexer ? OperandKind.ReceiverAddress : OperandKind.Value, At: ea, Name: "this[]") };
         ops.AddRange(args.Select(a => (Operand?)new Operand(a.Expression, OperandKind.Value)));
-        var plan = OrderPlan(ops);
+        var plan = OrderPlan(ops, out var flat);
         if (plan == null) return null;
         if (isIndexer) return InOrder(ea, ops, () => ElementAccess(ea));
         if (args.Count != 1) return null;   // refused by ElementAccess
@@ -626,7 +691,7 @@ internal sealed partial class CEmitter
                     basePtr = $"_q{++_temp}";
                     s.Pre.Append($"__typeof__(&({array})[0]) {basePtr} = &({array})[0]; ");
                 }
-                else SpillOne(ops[i]!, s);
+                else SpillOne(flat[i]!, s);
             }
             string element;
             if (basePtr != null)
@@ -655,7 +720,8 @@ internal sealed partial class CEmitter
         foreach (var st in stages)
             if (st.Kind is StageKind.Take or StageKind.Skip && st.Fn != null) ops.Add(new Operand(st.Fn, OperandKind.Value));
         foreach (var t in terminalArgs) ops.Add(new Operand(t, OperandKind.Value));
-        var plan = OrderPlan(ops) ?? new List<int>();
+        // Start, count and Take / Skip counts are integers, so flattening (a string Contains value or Aggregate seed, last) keeps their indices.
+        var plan = OrderPlan(ops, out var flat) ?? new List<int>();
         if (source.Start != null && !plan.Contains(0))
         {
             var inLoop = new List<SyntaxNode>();
@@ -679,7 +745,7 @@ internal sealed partial class CEmitter
                 Unsupported(source.Array, "LINQ over an array reached through an object that a Take / Skip count or the call's argument can change (C# reads the array first); put the count in a local first");
         }
         var s = new Spills();
-        foreach (var i in plan) SpillOne(ops[i]!, s);
+        foreach (var i in plan) SpillOne(flat[i]!, s);
         if (s.Pre.Length > 0) Line(s.Pre.ToString().TrimEnd());
         return s;
     }

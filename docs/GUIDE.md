@@ -558,7 +558,9 @@ array, tuple or struct initializer in order, a `Take`/`Skip` count before the `C
 after it, and `Enumerable.Range`'s start once. C leaves most of these orders open, so where two operands run code of your program
 (`M(Next(), Next())`), or one runs code and another reads something that code can change (`M(field, SetField())`,
 `field += Bump()`), E# evaluates the ones that come first into temporaries; constants, locals the code does not write and
-fields nothing writes outside constructors stay in place. A shape it cannot order is ES0099 (a delegate that `Heap.Free` or
+fields nothing writes outside constructors stay in place. An interpolated string or a concatenation next to such code
+(`Draw($"score {score}", Width())`) has its holes read in order and is formatted after that code, so code that formats
+eight more strings cannot reuse its buffer before the call. A shape it cannot order is ES0099 (a delegate that `Heap.Free` or
 `+=` can change, called with named arguments next to code), never a different result.
 
 **Attributes:** `[EntryPoint]`, `[AmigaLib("dos", offset)]` (a library vector), `[ChipRam]`, `[Interrupt]` (an exec interrupt
