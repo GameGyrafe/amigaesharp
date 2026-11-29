@@ -167,11 +167,15 @@ public static class P {{ [EntryPoint] public static void Main() {{ Base b = new 
     }
 
     [Fact]
-    public void An_implicit_base_constructor_with_optional_parameters_is_ES0099_not_skipped()
+    public void An_implicit_base_constructor_with_optional_parameters_runs_with_its_defaults()
     {
-        // C# binds the implicit base() to Base(int n = 5); the emitter would not run it, so it is reported instead.
-        var r = Compile(Program("public class Base { public int N; public Base(int n = 5) { N = n; } }\npublic class D : Base { public D() { } }", "D d = new D(); Heap.Free(ref d);"));
-        Assert.Contains(r.Diagnostics, d => d.Id == "ES0099" && d.GetMessage().Contains("optional parameters"));
+        // C# binds the implicit base() to Base(int n = 5); since issue #88 the emitter calls it with the default (it was ES0099 before).
+        var c = CompileOk(Program("public class Base { public int N; public Base(int n = 5) { N = n; } }\npublic class D : Base { public D() { } }",
+            "D d = new D(); Dos.PutStr(d.N == 5 ? \"ok\\n\" : \"FAIL\\n\"); Heap.Free(ref d);"));
+        if (!HasGcc) return;
+        var (code, output) = RunWithHostGcc(c);
+        Assert.Equal(0, code);
+        Assert.Equal("ok\n", output);
     }
 
     [Fact]
