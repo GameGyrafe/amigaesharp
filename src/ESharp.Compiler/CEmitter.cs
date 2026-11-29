@@ -3572,9 +3572,9 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
     /// C, wraps in C#). Null when plain C already does what C# does (the operator form is kept then, so the output does not change).
     /// <paramref name="type"/> is the promoted type of the left operand: int, uint, long or ulong.
     /// </summary>
-    private string? ShiftText(SyntaxKind kind, ITypeSymbol type, Func<string> left, ExpressionSyntax count, Func<string> countText)
+    private string? ShiftText(SyntaxKind kind, ITypeSymbol type, Func<string> left, ExpressionSyntax count, Func<string> countText, bool force = false)
     {
-        if (!ShiftPlan(kind, type, count, out var signed, out var wide, out var mask, out var constant, out var rewrite) || !rewrite) return null;
+        if (!ShiftPlan(kind, type, count, out var signed, out var wide, out var mask, out var constant, out var rewrite) || !rewrite && !force) return null;
         var (t, u) = wide ? (signed ? "int64_t" : "uint64_t", "uint64_t") : (signed ? "int32_t" : "uint32_t", "uint32_t");
         var n = constant is { } c ? (c & mask).ToString(CultureInfo.InvariantCulture) : $"(({countText()}) & {mask})";
         var l = left();
@@ -3623,8 +3623,10 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
         var promoted = leftType.SpecialType is SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64
             ? leftType : _compilation.GetSpecialType(SpecialType.System_Int32);
         if (leftType.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr) return null;
-        if (!ShiftPlan(kind, promoted, a.Right, out _, out _, out _, out _, out var rewrite) || !rewrite) return null;
-        return (v, r) => $"(({CType(leftType, a)})({ShiftText(kind, promoted, () => v, a.Right, r)}))";
+        // A narrow left side is always done on the promoted int (clang warns about a count of the narrow type's width or more in x >>= n).
+        var narrow = !SymbolEqualityComparer.Default.Equals(promoted, leftType);
+        if (!ShiftPlan(kind, promoted, a.Right, out _, out _, out _, out _, out var rewrite) || !rewrite && !narrow) return null;
+        return (v, r) => $"(({CType(leftType, a)})({ShiftText(kind, promoted, () => v, a.Right, r, force: narrow)}))";
     }
 
     /// <summary>True for the null literal and other constants whose value is null (<c>default</c>, <c>(string)null</c>, a null const).</summary>
