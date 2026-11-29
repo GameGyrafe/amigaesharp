@@ -1354,10 +1354,23 @@ static __attribute__((unused)) int32_t MUI_DeleteCustomClass(void *mcc)
         || parent is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AddExpression }
         || parent is AssignmentExpressionSyntax { RawKind: (int)SyntaxKind.AddAssignmentExpression };
 
-    private string Unsupported(SyntaxNode node, string what)
+    private string Unsupported(SyntaxNode node, string what) => Unsupported(node.GetLocation(), what);
+
+    private string Unsupported(Location at, string what)
     {
-        _diagnostics.Add(Diagnostic.Create(Descriptors.Unsupported, node.GetLocation(), what));
+        _diagnostics.Add(Diagnostic.Create(Descriptors.Unsupported, at, what));
         return "0";
+    }
+
+    /// <summary>
+    /// The constructor of <paramref name="b"/> that an implicit base() binds to, as C# chooses it: the parameterless one, else one whose
+    /// parameters all have default values (issue #88; not a params array, which C# would also accept). Null when there is none.
+    /// </summary>
+    private static IMethodSymbol? ImplicitBaseConstructor(INamedTypeSymbol b)
+    {
+        var explicitCtors = b.InstanceConstructors.Where(k => !k.IsImplicitlyDeclared).ToList();
+        return explicitCtors.FirstOrDefault(k => k.Parameters.Length == 0)
+            ?? explicitCtors.Where(k => k.Parameters.All(p => p.HasExplicitDefaultValue && !p.IsParams)).OrderBy(k => k.Parameters.Length).FirstOrDefault();
     }
 
     // ------------------------------------------------------------------ type collection
@@ -1429,14 +1442,15 @@ static __attribute__((unused)) int32_t MUI_DeleteCustomClass(void *mcc)
             {
                 // Base field initializers run too (ImplicitInits): their expressions are walked like those of any used field.
                 foreach (var (member, _, _) in FieldInits(b)) _usedSymbols.Add(member);
-                var explicitCtors = b.InstanceConstructors.Where(k => !k.IsImplicitlyDeclared).ToList();
-                if (explicitCtors.Count == 0) continue;
-                var none = explicitCtors.FirstOrDefault(k => k.Parameters.Length == 0);
-                // C# also binds an implicit base() to a constructor whose parameters are all optional; the emitter does not (ImplicitInits).
-                if (none == null)
-                    Unsupported((SyntaxNode?)init ?? ctor.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() ?? ctor.ContainingType.DeclaringSyntaxReferences.First().GetSyntax(),
-                        $"implicit base constructor of '{b.Name}' with optional parameters; call it with ': base(...)' and the arguments");
-                else Add(none);
+                if (!b.InstanceConstructors.Any(k => !k.IsImplicitlyDeclared)) continue;
+                // C# binds an implicit base() to the parameterless constructor or to one whose parameters are all optional (issue #88:
+                // ImplicitInits passes their defaults); anything else is reported at the constructor, or at the class name when it has none.
+                if (ImplicitBaseConstructor(b) is { } chosen) Add(chosen);
+                else
+                {
+                    var at = ctor.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is ConstructorDeclarationSyntax cd ? cd.Identifier.GetLocation() : ctor.ContainingType.Locations.First();
+                    Unsupported(at, $"the implicit base() call to a constructor of {b.Name} that has a params array or optional parameters without a default value; call base(...) with the arguments");
+                }
                 break;
             }
         }
@@ -2151,11 +2165,16 @@ static __attribute__((unused)) int32_t MUI_DeleteCustomClass(void *mcc)
         if (includeSelf && _fieldInitClasses.Contains(c, SymbolEqualityComparer.Default)) sb.Append($"{FieldInitName(c)}(({TypeName(c)} *){self}); ");
         for (var b = BaseClass(c); b != null; b = BaseClass(b))
         {
-            var explicitCtors = b.InstanceConstructors.Where(k => !k.IsImplicitlyDeclared).ToList();
-            if (explicitCtors.Count > 0)
+            if (b.InstanceConstructors.Any(k => !k.IsImplicitlyDeclared))
             {
-                var none = explicitCtors.FirstOrDefault(k => k.Parameters.Length == 0);
-                if (none != null) sb.Append($"{FuncName(none)}_init(({TypeName(b)} *){self}); ");
+                // ReachableMethods reported a base without one that an implicit base() can call (ES0099).
+                if (ImplicitBaseConstructor(b) is { } chosen)
+                {
+                    // Issue #88: a constructor whose parameters are all optional gets their default values.
+                    var at = chosen.DeclaringSyntaxReferences.First().GetSyntax();
+                    var defaults = chosen.Parameters.Select(p => DefaultArgument(p, at)).Prepend($"({TypeName(b)} *){self}");
+                    sb.Append($"{FuncName(chosen)}_init({string.Join(", ", defaults)}); ");
+                }
                 break;
             }
             if (_fieldInitClasses.Contains(b, SymbolEqualityComparer.Default)) sb.Append($"{FieldInitName(b)}(({TypeName(b)} *){self}); ");
@@ -2405,7 +2424,7 @@ static __attribute__((unused)) int32_t MUI_DeleteCustomClass(void *mcc)
         if (isCtor && !isClassCtor && decl is ConstructorDeclarationSyntax { Initializer: { } init } &&
             Model(init).GetSymbolInfo(init).Symbol is IMethodSymbol { IsImplicitlyDeclared: false } chained)
             InOrderStatement(ArgumentOperands(init.ArgumentList.Arguments, chained),
-                () => Line($"{ThisName} = {FuncName(chained)}({string.Join(", ", ByPosition(init.ArgumentList.Arguments, chained).Select(a => Argument(a, chained)))});"));
+                () => Line($"{ThisName} = {FuncName(chained)}({string.Join(", ", CallArgs(init.ArgumentList.Arguments, chained, init))});"));
         if (isClassCtor)
         {
             // this(...) and base(...) run the other constructor's body on this object; without an initializer the nearest explicit base() runs.
@@ -2417,7 +2436,7 @@ static __attribute__((unused)) int32_t MUI_DeleteCustomClass(void *mcc)
             {
                 InOrderStatement(ArgumentOperands(initializer.ArgumentList.Arguments, other), () =>
                 {
-                    var chainedArgs = ByPosition(initializer.ArgumentList.Arguments, other).Select(a => Argument(a, other)).Prepend($"({TypeName(other.ContainingType)} *){ThisName}");
+                    var chainedArgs = CallArgs(initializer.ArgumentList.Arguments, other, initializer).Prepend($"({TypeName(other.ContainingType)} *){ThisName}");
                     Line($"{FuncName(other)}_init({string.Join(", ", chainedArgs)});");
                 });
             }
@@ -3891,7 +3910,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
             if (Model(oc).GetSymbolInfo(oc).Symbol is IMethodSymbol { IsImplicitlyDeclared: false } cctor)
             {
                 if (cctor.Parameters.Any(p => p.RefKind != RefKind.None)) return Unsupported(oc, "ref/out constructor argument");
-                create = $"{FuncName(cctor)}({string.Join(", ", ByPosition((oc.ArgumentList?.Arguments ?? default), cctor).Select(a => Argument(a, cctor)))})";
+                create = $"{FuncName(cctor)}({string.Join(", ", CallArgs((oc.ArgumentList?.Arguments ?? default), cctor, oc))})";
             }
             else if ((oc.ArgumentList?.Arguments.Count ?? 0) > 0) return Unsupported(oc, "constructor call");
             else
@@ -3921,7 +3940,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
         {
             if (oc.Initializer != null) return Unsupported(oc, "constructor call combined with an object initializer");
             if (ctor.Parameters.Any(p => p.RefKind != RefKind.None)) return Unsupported(oc, "ref/out constructor argument");
-            var ctorArgs = string.Join(", ", ByPosition((oc.ArgumentList?.Arguments ?? default), ctor).Select(a => Argument(a, ctor)));
+            var ctorArgs = string.Join(", ", CallArgs((oc.ArgumentList?.Arguments ?? default), ctor, oc));
             return $"{FuncName(ctor)}({ctorArgs})";
         }
         if (type.TypeKind != TypeKind.Struct || (oc.ArgumentList?.Arguments.Count ?? 0) > 0)
@@ -4192,10 +4211,10 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
             {
                 // Pick() (x): evaluate the delegate once, into a temporary of a statement expression.
                 var tmp = $"_d{++_temp}";
-                var targs = ByPosition(inv.ArgumentList.Arguments, m).Select(a => Argument(a, m)).Prepend($"{tmp}.env");
+                var targs = CallArgs(inv.ArgumentList.Arguments, m, inv).Prepend($"{tmp}.env");
                 return $"({{ {CType(Model(callee).GetTypeInfo(callee).Type!, callee)} {tmp} = {d}; {tmp}.fn({string.Join(", ", targs)}); }})";
             }
-            var dargs = ByPosition(inv.ArgumentList.Arguments, m).Select(a => Argument(a, m)).Prepend($"{d}.env");
+            var dargs = CallArgs(inv.ArgumentList.Arguments, m, inv).Prepend($"{d}.env");
             return $"{d}.fn({string.Join(", ", dargs)})";
         }
 
@@ -4221,11 +4240,11 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
             {
                 // Pick().M(x): the interface value is evaluated once, into a temporary of a statement expression.
                 var it = $"_i{++_temp}";
-                var itArgs = ByPosition(inv.ArgumentList.Arguments, m).Select(a => Argument(a, m)).Prepend($"{it}.obj");
+                var itArgs = CallArgs(inv.ArgumentList.Arguments, m, inv).Prepend($"{it}.obj");
                 return $"({{ {CType(Model(ifaceAccess.Expression).GetTypeInfo(ifaceAccess.Expression).Type!, inv)} {it} = {Expr(ifaceAccess.Expression, top: true)}; {it}.vt->{ViaBase(ifaceAccess.Expression, m)}{SlotName(m)}({string.Join(", ", itArgs)}); }})";
             }
             var target = Expr(ifaceAccess.Expression);
-            var callArgs = ByPosition(inv.ArgumentList.Arguments, m).Select(a => Argument(a, m)).Prepend($"{target}.obj");
+            var callArgs = CallArgs(inv.ArgumentList.Arguments, m, inv).Prepend($"{target}.obj");
             return $"{target}.vt->{ViaBase(ifaceAccess.Expression, m)}{SlotName(m)}({string.Join(", ", callArgs)})";
         }
 
@@ -4248,7 +4267,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
         if (lib != null && lib.ConstructorArguments[0].Value is not "muimaster")
             _headers.Add(lib.ConstructorArguments[0].Value is "alib" ? "clib/alib_protos.h" : $"proto/{lib.ConstructorArguments[0].Value}.h");
 
-        var argList = ByPosition(inv.ArgumentList.Arguments, m).Select(a => Argument(a, m));
+        var argList = CallArgs(inv.ArgumentList.Arguments, m, inv);
         if (receiver != null)
             return InstanceCall(m, receiver, argList, (inv.Expression as MemberAccessExpressionSyntax)?.Expression is BaseExpressionSyntax);
         return $"{FuncName(m)}({string.Join(", ", argList)})";
