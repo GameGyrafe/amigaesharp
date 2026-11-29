@@ -548,6 +548,9 @@ internal sealed partial class CEmitter
                 RuntimeState("char es_fmt_buf[8][128];"),
                 RuntimeState("int es_fmt_index;"),
                 SplitHelper + "char *es_fmt_begin(void) { char *b = es_fmt_buf[es_fmt_index]; es_fmt_index = (es_fmt_index + 1) & 7; return b; }",
+                // A string that a call returned, held across code that may format more strings (issue #184): only text in the ring is copied.
+                _usesStrCopy ? "static __attribute__((unused)) int es_in_ring(const char *s) { return (uintptr_t)s >= (uintptr_t)es_fmt_buf && (uintptr_t)s < (uintptr_t)es_fmt_buf + sizeof(es_fmt_buf); }" : "",
+                _usesStrCopy ? "static __attribute__((unused)) const char *es_copy_to(char *b, const char *s) { int32_t n = 0; while ((b[n] = s[n])) n++; return b; }" : "",
                 // s.Substring(start[, count]) copies into the same ring as interpolation; out-of-range arguments are clamped (no exceptions).
                 "static __attribute__((unused)) const char *es_substr(const char *s, int32_t start, int32_t count)",
                 "{",
@@ -1396,6 +1399,7 @@ static __attribute__((unused)) int32_t MUI_DeleteCustomClass(void *mcc)
     private bool _usesAlloc;
     private bool _usesFmt;
     private bool _usesStrSearch;
+    private bool _usesStrCopy;
     private int _objectTemps;
     private readonly HashSet<ISymbol> _usedSymbols = new(SymbolEqualityComparer.Default);
 
@@ -3335,13 +3339,27 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
                     Model(a).GetSymbolInfo(a).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator } op)
                 {
                     if (!RequireSimple(a.Left, "compound assignment with an operator")) return "0";
-                    if (OrderedAssignment(a, top, (v, r) => $"{FuncName(op)}({v}, {r})") is { } orderedOp) return orderedOp;
+                    if (OrderedAssignment(a, top, (v, r) => $"{FuncName(op)}({v}, {r()})") is { } orderedOp) return orderedOp;
                     var l = Expr(a.Left);
                     var call = $"{l} = {FuncName(op)}({l}, {Expr(a.Right, top: true)})";
                     return top ? call : $"({call})";
                 }
+                if (CompoundValue(a) is { } special)
+                {
+                    // string += and the shifts: s = s + x through string formatting, and masked, unsigned-safe shifts (issue #184).
+                    if (OrderedAssignment(a, top, special) is { } orderedSpecial) return orderedSpecial;
+                    if (IsSimple(a.Left))
+                    {
+                        var place = Expr(a.Left);
+                        var assign = $"{place} = {special(place, () => Expr(a.Right, top: true))}";
+                        return top ? assign : $"({assign})";
+                    }
+                    var target = Expr(a.Left);
+                    var ptr = $"_q{++_temp}";
+                    return $"({{ __typeof__(&({target})) {ptr} = &({target}); *{ptr} = {special($"(*{ptr})", () => Expr(a.Right, top: true))}; }})";
+                }
                 var opText = a.OperatorToken.Text;
-                if (OrderedAssignment(a, top, (v, r) => $"{v} {opText.Substring(0, opText.Length - 1)} ({r})") is { } orderedAssign) return orderedAssign;
+                if (OrderedAssignment(a, top, (v, r) => $"{v} {opText.Substring(0, opText.Length - 1)} ({r()})") is { } orderedAssign) return orderedAssign;
                 var s = $"{Expr(a.Left)} {opText} {Expr(a.Right)}";
                 return top ? s : $"({s})";
             }
@@ -3533,8 +3551,78 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
             return top ? cmp : $"({cmp})";
         }
 
+        if (b.Kind() is SyntaxKind.LeftShiftExpression or SyntaxKind.RightShiftExpression or SyntaxKind.UnsignedRightShiftExpression && Model(b).GetTypeInfo(b).Type is { } shiftType)
+        {
+            if (Model(b).GetConstantValue(b) is { HasValue: true, Value: { } folded }) return ConstantLiteral(folded, shiftType);
+            if (ShiftText(b.Kind(), shiftType, () => Expr(b.Left), b.Right, () => Expr(b.Right, top: true)) is { } shifted) return shifted;
+        }
+
         var s = $"{Expr(b.Left)} {b.OperatorToken.Text} {Expr(b.Right)}";
         return top ? s : $"({s})";
+    }
+
+    /// <summary>
+    /// <c>a &lt;&lt; n</c>, <c>a &gt;&gt; n</c>, <c>a &gt;&gt;&gt; n</c> as C# defines them (issue #184). The count is masked by 31 (63 for long
+    /// and ulong): a constant is masked here, anything else in the C, because a count out of range is undefined in C. <c>&gt;&gt;&gt;</c> shifts
+    /// the unsigned value of the same width, and a left shift of a signed value does too (a shifted-out or negative value is undefined in
+    /// C, wraps in C#). Null when plain C already does what C# does (the operator form is kept then, so the output does not change).
+    /// <paramref name="type"/> is the promoted type of the left operand: int, uint, long or ulong.
+    /// </summary>
+    private string? ShiftText(SyntaxKind kind, ITypeSymbol type, Func<string> left, ExpressionSyntax count, Func<string> countText, bool force = false)
+    {
+        if (!ShiftPlan(kind, type, count, out var signed, out var wide, out var mask, out var constant, out var rewrite) || !rewrite && !force) return null;
+        var (t, u) = wide ? (signed ? "int64_t" : "uint64_t", "uint64_t") : (signed ? "int32_t" : "uint32_t", "uint32_t");
+        var n = constant is { } c ? (c & mask).ToString(CultureInfo.InvariantCulture) : $"(({countText()}) & {mask})";
+        var l = left();
+        return kind switch
+        {
+            SyntaxKind.LeftShiftExpression or SyntaxKind.LeftShiftAssignmentExpression => signed ? $"(({t})(({u})({l}) << {n}))" : $"(({t})({l}) << {n})",
+            SyntaxKind.RightShiftExpression or SyntaxKind.RightShiftAssignmentExpression => $"(({t})({l}) >> {n})",
+            _ => $"(({t})(({u})({l}) >> {n}))",
+        };
+    }
+
+    private bool ShiftPlan(SyntaxKind kind, ITypeSymbol type, ExpressionSyntax count, out bool signed, out bool wide, out int mask, out long? constant, out bool rewrite)
+    {
+        signed = type.SpecialType is SpecialType.System_Int32 or SpecialType.System_Int64;
+        wide = type.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64;
+        mask = wide ? 63 : 31;
+        constant = null;
+        rewrite = false;
+        if (type.SpecialType is not (SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64)) return false;
+        if (Model(count).GetConstantValue(count) is { HasValue: true, Value: { } cv } && cv is not (string or bool)) constant = Convert.ToInt64(cv, CultureInfo.InvariantCulture);
+        var left = kind is SyntaxKind.LeftShiftExpression or SyntaxKind.LeftShiftAssignmentExpression;
+        var unsignedRight = kind is SyntaxKind.UnsignedRightShiftExpression or SyntaxKind.UnsignedRightShiftAssignmentExpression;
+        rewrite = constant is not { } c || c < 0 || c > mask || unsignedRight || left && signed;
+        return true;
+    }
+
+    /// <summary>The value of <c>x op= y</c> for a string += and the shifts that need more than the C operator, from the current value and
+    /// the emitted right side; null for any other compound assignment.</summary>
+    private Func<string, Func<string>, string>? CompoundValue(AssignmentExpressionSyntax a)
+    {
+        var leftType = Model(a.Left).GetTypeInfo(a.Left).Type;
+        if (leftType == null) return null;
+        if (a.IsKind(SyntaxKind.AddAssignmentExpression) && leftType.SpecialType == SpecialType.System_String)
+        {
+            // s += x is s = s + x: formatted into one of the string buffers like any concatenation (the old text is read first).
+            var parts = new List<(ExpressionSyntax? Hole, ExpressionSyntax? Align, string? Text)> { (a.Left, null, null) };
+            var right = Strip(a.Right);
+            if (right is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AddExpression } rb && Model(rb).GetTypeInfo(rb).Type?.SpecialType == SpecialType.System_String
+                && !Model(rb).GetConstantValue(rb).HasValue && Model(rb).GetSymbolInfo(rb).Symbol is not IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator })
+                parts.AddRange(ConcatLeaves(rb).Select(l => ((ExpressionSyntax?)l, (ExpressionSyntax?)null, (string?)null)));
+            else parts.Add((a.Right, null, null));
+            return (v, _) => FormatParts(a, parts, parts.Select(_ => ((string?)null, (string?)null)).ToList(), new Dictionary<ExpressionSyntax, string> { [a.Left] = v });
+        }
+        var kind = a.Kind();
+        if (kind is not (SyntaxKind.LeftShiftAssignmentExpression or SyntaxKind.RightShiftAssignmentExpression or SyntaxKind.UnsignedRightShiftAssignmentExpression)) return null;
+        var promoted = leftType.SpecialType is SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64
+            ? leftType : _compilation.GetSpecialType(SpecialType.System_Int32);
+        if (leftType.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr) return null;
+        // A narrow left side is always done on the promoted int (clang warns about a count of the narrow type's width or more in x >>= n).
+        var narrow = !SymbolEqualityComparer.Default.Equals(promoted, leftType);
+        if (!ShiftPlan(kind, promoted, a.Right, out _, out _, out _, out _, out var rewrite) || !rewrite && !narrow) return null;
+        return (v, r) => $"(({CType(leftType, a)})({ShiftText(kind, promoted, () => v, a.Right, r, force: narrow)}))";
     }
 
     /// <summary>True for the null literal and other constants whose value is null (<c>default</c>, <c>(string)null</c>, a null const).</summary>
@@ -3663,7 +3751,8 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
         return FormatParts(interp, parts, formats);
     }
 
-    private string FormatParts(SyntaxNode at, List<(ExpressionSyntax? Hole, ExpressionSyntax? Align, string? Text)> parts, List<(string? Format, string? _)> formats)
+    private string FormatParts(SyntaxNode at, List<(ExpressionSyntax? Hole, ExpressionSyntax? Align, string? Text)> parts, List<(string? Format, string? _)> formats,
+        Dictionary<ExpressionSyntax, string>? given = null)
     {
         _usesFmt = true;
         var id = _objectTemps++;
@@ -3695,7 +3784,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
                 else Unsupported(hole, $"format '{format}' (only D<n> and X<n> for integers)");
             }
             var type = Model(hole).GetTypeInfo(hole).Type;
-            var value = Expr(hole, top: true);
+            var value = given != null && given.TryGetValue(hole, out var givenText) ? givenText : Expr(hole, top: true);
             switch (type?.SpecialType)
             {
                 case SpecialType.System_String:
@@ -4795,6 +4884,8 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
         var op = token.Substring(0, token.Length - 1);
         if (op == "?" ) return Unsupported(a, "??=");
         var user = Model(a).GetSymbolInfo(a).Symbol as IMethodSymbol;
+        var special = user is { MethodKind: MethodKind.UserDefinedOperator } ? null : CompoundValue(a);
+        if (special != null) return PropertyWrite(p, a.Left, a, cur => special(cur, () => Expr(a.Right, top: true)), assigned: a.Right);
         return PropertyWrite(p, a.Left, a, cur => user is { MethodKind: MethodKind.UserDefinedOperator }
             ? $"{FuncName(user)}({cur}, {Expr(a.Right, top: true)})"
             : $"({cur} {op} {Expr(a.Right)})", assigned: a.Right);

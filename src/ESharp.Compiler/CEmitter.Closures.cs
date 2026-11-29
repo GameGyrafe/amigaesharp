@@ -1752,7 +1752,7 @@ internal sealed partial class CEmitter
         // Issue #181: the delegate is loaded first; the arguments (run only when it is not null) in C# order.
         var ops = ArgumentOperands(inv.ArgumentList.Arguments, invoke);
         var plan = OrderPlan(ops, out var flat);
-        var spills = plan == null ? null : Spill(flat, plan);
+        var spills = plan == null ? null : Spill(flat, plan, ca);
         try
         {
             var args = ByPosition(inv.ArgumentList.Arguments, invoke).Select(a => Argument(a, invoke)).Prepend($"{t}.env");

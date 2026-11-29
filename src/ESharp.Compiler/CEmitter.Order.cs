@@ -35,6 +35,7 @@ internal sealed partial class CEmitter
     private sealed class Spills
     {
         public readonly StringBuilder Pre = new();
+        public readonly StringBuilder Post = new();
         public readonly List<Action> Undo = new();
         public void Done() { foreach (var u in Undo) u(); Undo.Clear(); }
     }
@@ -410,6 +411,10 @@ internal sealed partial class CEmitter
         var spill = new List<int>();
         for (var i = 0; i < last; i++)
             if (kinds[i] != Ev.Stable && (lastToo || !SameString(i, last))) spill.Add(i);
+        // A returned string put in a temporary is put back into the ring after the last temporary; the last code-running operand
+        // would then run after that and could format over it, so it goes into a temporary too.
+        if (!lastToo && spill.Any(i => ops[i] is { Kind: not OperandKind.ReceiverAddress } so && !IsRefArgument(so) && Kind0(so) == Ev.Code && ValueType(so.Expr).SpecialType == SpecialType.System_String))
+            lastToo = true;
         if (lastToo) spill.Add(last);
         return spill.Count == 0 ? null : spill;
     }
@@ -475,14 +480,34 @@ internal sealed partial class CEmitter
     private static bool IsRefArgument(Operand o) => o.Kind == OperandKind.Argument && o.Arg is { } a && !a.RefKindKeyword.IsKind(SyntaxKind.None);
 
     /// <summary>Puts the planned operands into temporaries, in order, and makes the emitter use the temporaries for them.</summary>
-    private Spills Spill(IReadOnlyList<Operand?> ops, List<int> plan)
+    private Spills Spill(IReadOnlyList<Operand?> ops, List<int> plan, SyntaxNode? whole = null, bool statement = false)
     {
         var s = new Spills();
-        foreach (var i in plan) SpillOne(ops[i]!, s);
+        foreach (var i in plan)
+        {
+            var later = ops.Skip(i + 1).Any(x => x != null && Kind0(x) == Ev.Code);
+            SpillOne(ops[i]!, s, later);
+        }
+        s.Pre.Append(s.Post);
         return s;
     }
 
-    private void SpillOne(Operand o, Spills s)
+    /// <summary>
+    /// A string that a call returned, held in a temporary while a later operand runs code: when it is text in one of the eight
+    /// formatting buffers (at most 128 bytes) that code could format eight more strings over it. Such text is copied into a fixed
+    /// array of the construct and, after the last temporary, back into a fresh buffer of the ring, which the temporary then points at
+    /// just before the call (a literal or other stable string is passed on as it is, so a callee that keeps it keeps a valid pointer).
+    /// </summary>
+    private string? StringTemp(string t, string value, Operand o, ITypeSymbol type, Spills s, bool later, SyntaxNode at)
+    {
+        if (type.SpecialType != SpecialType.System_String || !later || Kind0(o) != Ev.Code) return null;
+        _usesStrCopy = true;
+        _usesFmt = true;
+        s.Post.Append($"if ({t}_r) {t} = es_copy_to(es_fmt_begin(), {t}_b); ");
+        return $"const char *{t}_v = {value}; char {t}_b[128]; int {t}_r = es_in_ring({t}_v); if ({t}_r) es_copy_to({t}_b, {t}_v); {Decl(type, t, at)} = {t}_v; ";
+    }
+
+    private void SpillOne(Operand o, Spills s, bool later = false)
     {
         var t = $"_q{++_temp}";
         switch (o.Kind)
@@ -506,7 +531,7 @@ internal sealed partial class CEmitter
                 {
                     var type = param != null && !param.IsParams ? param.Type : ValueType(a.Expression);
                     if (type is IArrayTypeSymbol) { Unsupported(a, "an array argument next to arguments that run code"); return; }
-                    s.Pre.Append($"{Decl(type, t, a)} = {value}; ");
+                    s.Pre.Append(StringTemp(t, value, o, type, s, later, a) ?? $"{Decl(type, t, a)} = {value}; ");
                     if (!IsHandoverParameter(param))
                     {
                         _exprOverride[a.Expression] = t;
@@ -522,7 +547,7 @@ internal sealed partial class CEmitter
                 var type = ValueType(o.Expr);
                 if (type is IArrayTypeSymbol) { Unsupported(o.Expr, "an array operand next to operands that run code"); return; }
                 var value = Expr(o.Expr, top: true);
-                s.Pre.Append($"{Decl(type, t, o.Expr)} = {value}; ");
+                s.Pre.Append(StringTemp(t, value, o, type, s, later, o.Expr) ?? $"{Decl(type, t, o.Expr)} = {value}; ");
                 var e = o.Expr;
                 var stripped = Strip(e);
                 _exprOverride[e] = t;
@@ -558,7 +583,7 @@ internal sealed partial class CEmitter
         if (_ordered.Contains(node)) return null;
         var plan = OrderPlan(ops, out var flat);
         if (plan == null) return null;
-        var s = Spill(flat, plan);
+        var s = Spill(flat, plan, node);
         _ordered.Add(node);
         try { return $"({{ {s.Pre}{emit()}; }})"; }
         finally { _ordered.Remove(node); s.Done(); }
@@ -569,7 +594,7 @@ internal sealed partial class CEmitter
     {
         var plan = OrderPlan(ops, out var flat);
         if (plan == null) { emit(); return; }
-        var s = Spill(flat, plan);
+        var s = Spill(flat, plan, null, statement: true);
         try
         {
             Line(s.Pre.ToString().TrimEnd());
@@ -628,7 +653,7 @@ internal sealed partial class CEmitter
     /// x = v and x op= v: C# finds the place first (its object, its index), reads it for op=, then evaluates v. Where v runs code and the
     /// place can move, the address goes into a temporary first; for op= the old value too when v may change it.
     /// </summary>
-    private string? OrderedAssignment(AssignmentExpressionSyntax a, bool top, Func<string, string, string> combine)
+    private string? OrderedAssignment(AssignmentExpressionSyntax a, bool top, Func<string, Func<string>, string> combine)
     {
         if (_ordered.Contains(a) || !OrderRunsCode(a.Right)) return null;
         var touched = Touched(new[] { a.Right });
@@ -648,7 +673,7 @@ internal sealed partial class CEmitter
             else
             {
                 var v = $"_q{++_temp}";
-                sb.Append($"{Decl(type, v, a)} = *{p}; *{p} = {combine(v, Expr(a.Right, top: true))}; }})");
+                sb.Append($"{Decl(type, v, a)} = *{p}; *{p} = {combine(v, () => Expr(a.Right, top: true))}; }})");
             }
             return sb.ToString();
         }
