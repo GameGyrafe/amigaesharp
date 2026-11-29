@@ -59,6 +59,10 @@ as assemblies (`host/` next to `esharp.dll`, and in the Sdk package).
    capture become stack or reference-counted heap closures, LINQ over arrays becomes fused loops, patterns become tests, and
    `[AmigaLib]` calls become calls by name with `proto/<lib>.h` included, on every target (the m68k register call comes from
    the toolchain's inline headers). `#line` directives keep errors and crash addresses mappable to C# lines (`esharp addr`).
+   C# evaluates operands left to right where C leaves the order open (arguments, binary operands, initializer lists, an
+   assignment's place before its value): `CEmitter.Order.cs` classifies each operand (runs code, reads state that code can
+   change, or neither) and puts the ones that must come first into temporaries, so constructs where at most one operand
+   runs code keep their direct C form (issue #181).
 6. **C compiler**, normally inside a pinned Docker image (`--docker`), with the target's flags from `Targets.cs`.
 
 **Emitter gaps are reported as `ES0099`, never miscompiled.** If the emitter cannot translate something it says so; prefer adding

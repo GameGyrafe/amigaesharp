@@ -2400,7 +2400,8 @@ static __attribute__((unused)) int32_t MUI_DeleteCustomClass(void *mcc)
         if (isCtor && !isClassCtor) Line($"{CType(m.ContainingType, decl)} {ThisName} = {{0}};");
         if (isCtor && !isClassCtor && decl is ConstructorDeclarationSyntax { Initializer: { } init } &&
             Model(init).GetSymbolInfo(init).Symbol is IMethodSymbol { IsImplicitlyDeclared: false } chained)
-            Line($"{ThisName} = {FuncName(chained)}({string.Join(", ", init.ArgumentList.Arguments.Select(a => Argument(a, chained)))});");
+            InOrderStatement(ArgumentOperands(init.ArgumentList.Arguments, chained),
+                () => Line($"{ThisName} = {FuncName(chained)}({string.Join(", ", ByPosition(init.ArgumentList.Arguments, chained).Select(a => Argument(a, chained)))});"));
         if (isClassCtor)
         {
             // this(...) and base(...) run the other constructor's body on this object; without an initializer the nearest explicit base() runs.
@@ -2410,8 +2411,11 @@ static __attribute__((unused)) int32_t MUI_DeleteCustomClass(void *mcc)
                 Line($"{FieldInitName(m.ContainingType)}({ThisName});");
             if (initializer != null && Model(initializer).GetSymbolInfo(initializer).Symbol is IMethodSymbol { IsImplicitlyDeclared: false } other)
             {
-                var chainedArgs = initializer.ArgumentList.Arguments.Select(a => Argument(a, other)).Prepend($"({TypeName(other.ContainingType)} *){ThisName}");
-                Line($"{FuncName(other)}_init({string.Join(", ", chainedArgs)});");
+                InOrderStatement(ArgumentOperands(initializer.ArgumentList.Arguments, other), () =>
+                {
+                    var chainedArgs = ByPosition(initializer.ArgumentList.Arguments, other).Select(a => Argument(a, other)).Prepend($"({TypeName(other.ContainingType)} *){ThisName}");
+                    Line($"{FuncName(other)}_init({string.Join(", ", chainedArgs)});");
+                });
             }
             // No initializer, or base() naming a base class that has no constructor of its own: the implicit chain.
             else if ((initializer == null || initializer.IsKind(SyntaxKind.BaseConstructorInitializer)) && ImplicitInits(m.ContainingType, ThisName, includeSelf: false) is { Length: > 0 } implicitBase) Line(implicitBase);
@@ -2756,7 +2760,9 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
                     if (sym.Type is IArrayTypeSymbol localArray)
                     {
                         if (sym.RefKind != RefKind.None) { Unsupported(v, "ref local of an array type"); continue; }
-                        Line(ArrayDeclarator(localArray, sym.Name, v.Initializer?.Value, l) + ";");
+                        // Issue #181: a C initializer list is evaluated in any order; elements that must come first go into temporaries before it.
+                        var arrayItems = ArrayItems(v.Initializer?.Value)?.Expressions.Select(x => (Operand?)new Operand(x, OperandKind.Value)).ToList() ?? new List<Operand?>();
+                        InOrderStatement(arrayItems, () => Line(ArrayDeclarator(localArray, sym.Name, v.Initializer?.Value, l) + ";"));
                         continue;
                     }
                     if (sym.RefKind != RefKind.None)
@@ -3158,6 +3164,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
 
     private string Expr(ExpressionSyntax e, bool top = false)
     {
+        if (_exprOverride.TryGetValue(e, out var spilled)) return spilled;   // evaluated earlier, in C# order (CEmitter.Order.cs)
         // x! only silences a nullable warning: no code. Parentheses add none either (the emitter brackets what it needs).
         // The operand carries the same converted type, so an implicit conversion is applied once, on the operand,
         // and not a second time on the '!' or '( )' node.
@@ -3328,11 +3335,14 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
                     Model(a).GetSymbolInfo(a).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator } op)
                 {
                     if (!RequireSimple(a.Left, "compound assignment with an operator")) return "0";
+                    if (OrderedAssignment(a, top, (v, r) => $"{FuncName(op)}({v}, {r})") is { } orderedOp) return orderedOp;
                     var l = Expr(a.Left);
                     var call = $"{l} = {FuncName(op)}({l}, {Expr(a.Right, top: true)})";
                     return top ? call : $"({call})";
                 }
-                var s = $"{Expr(a.Left)} {a.OperatorToken.Text} {Expr(a.Right)}";
+                var opText = a.OperatorToken.Text;
+                if (OrderedAssignment(a, top, (v, r) => $"{v} {opText.Substring(0, opText.Length - 1)} ({r})") is { } orderedAssign) return orderedAssign;
+                var s = $"{Expr(a.Left)} {opText} {Expr(a.Right)}";
                 return top ? s : $"({s})";
             }
 
@@ -3341,6 +3351,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
                 var tt = Model(te).GetTypeInfo(te).ConvertedType as INamedTypeSymbol;
                 if (tt is not { IsTupleType: true }) tt = Model(te).GetTypeInfo(te).Type as INamedTypeSymbol;
                 if (tt is not { IsTupleType: true }) return Unsupported(te, "tuple without a type");
+                if (OrderedValues(te, te.Arguments.Select(x => x.Expression), () => ExprCore(te, top)) is { } orderedTuple) return orderedTuple;
                 return $"(({TupleType(tt, te)}){{ {string.Join(", ", te.Arguments.Select(a => Expr(a.Expression, top: true)))} }})";
             }
 
@@ -3430,6 +3441,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
         }
 
         if (b.IsKind(SyntaxKind.CoalesceExpression)) return Coalesce(b);
+        if (OrderedBinary(b, top) is { } orderedBinary) return orderedBinary;   // issue #181: left before right
 
         var isEquality = b.IsKind(SyntaxKind.EqualsExpression) || b.IsKind(SyntaxKind.NotEqualsExpression);
         var leftType = Model(b).GetTypeInfo(b.Left).Type;
@@ -3464,18 +3476,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
             var folded = Model(b).GetConstantValue(b);
             if (folded.HasValue && folded.Value is string constant) return CString(constant);
             if (!b.IsKind(SyntaxKind.AddExpression)) return Unsupported(b, "string operator");
-            var leaves = new List<ExpressionSyntax>();
-            void Flatten(ExpressionSyntax x)
-            {
-                if (x is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AddExpression } inner && Model(inner).GetTypeInfo(inner).Type?.SpecialType == SpecialType.System_String
-                    && !Model(inner).GetConstantValue(inner).HasValue)
-                {
-                    Flatten(inner.Left);
-                    Flatten(inner.Right);
-                }
-                else leaves.Add(x);
-            }
-            Flatten(b);
+            var leaves = ConcatLeaves(b);
             return FormatParts(b, leaves.Select(l => (l, (ExpressionSyntax?)null, (string?)null)).ToList(), leaves.Select(l => ((string?)null, (string?)null)).ToList());
         }
 
@@ -3614,6 +3615,24 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
         var value = IsHeapClass(type) ? $"({CType(type, a)})({Expr(a.Right, top: true)})" : Expr(a.Right, top: true);
         var set = $"if ({Cond(test)}) {target} = {value};";
         return IsStatementContext(a) ? $"({{ {set} }})" : $"({{ {set} {target}; }})";
+    }
+
+    /// <summary>The pieces of a string concatenation a + b + c, left to right (constant sub-sums stay one piece).</summary>
+    private List<ExpressionSyntax> ConcatLeaves(BinaryExpressionSyntax b)
+    {
+        var leaves = new List<ExpressionSyntax>();
+        void Flatten(ExpressionSyntax x)
+        {
+            if (x is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AddExpression } inner && Model(inner).GetTypeInfo(inner).Type?.SpecialType == SpecialType.System_String
+                && !Model(inner).GetConstantValue(inner).HasValue)
+            {
+                Flatten(inner.Left);
+                Flatten(inner.Right);
+            }
+            else leaves.Add(x);
+        }
+        Flatten(b);
+        return leaves;
     }
 
     /// <summary>
@@ -3757,6 +3776,15 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
     private string ObjectCreation(ObjectCreationExpressionSyntax oc)
     {
         var type = Model(oc).GetTypeInfo(oc).Type!;
+        if (!_ordered.Contains(oc))
+        {
+            // Issue #181: the constructor arguments, and the values of a struct initializer (a C initializer list), in C# order.
+            var ops = new List<Operand?>();
+            if (Model(oc).GetSymbolInfo(oc).Symbol is IMethodSymbol ctorSym && oc.ArgumentList != null) ops.AddRange(ArgumentOperands(oc.ArgumentList.Arguments, ctorSym));
+            if (!IsHeapClass(type) && oc.Initializer != null)
+                ops.AddRange(oc.Initializer.Expressions.Select(x => (Operand?)(x is AssignmentExpressionSyntax ia ? new Operand(ia.Right, OperandKind.Value) : null)));
+            if (InOrder(oc, ops, () => ObjectCreation(oc)) is { } ordered) return ordered;
+        }
         if (IsSpan(type))
         {
             // new Span<T>(T* pointer, int length): a view over memory from an arena or the OS.
@@ -3774,7 +3802,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
             if (Model(oc).GetSymbolInfo(oc).Symbol is IMethodSymbol { IsImplicitlyDeclared: false } cctor)
             {
                 if (cctor.Parameters.Any(p => p.RefKind != RefKind.None)) return Unsupported(oc, "ref/out constructor argument");
-                create = $"{FuncName(cctor)}({string.Join(", ", (oc.ArgumentList?.Arguments ?? default).Select(a => Argument(a, cctor)))})";
+                create = $"{FuncName(cctor)}({string.Join(", ", ByPosition((oc.ArgumentList?.Arguments ?? default), cctor).Select(a => Argument(a, cctor)))})";
             }
             else if ((oc.ArgumentList?.Arguments.Count ?? 0) > 0) return Unsupported(oc, "constructor call");
             else
@@ -3804,7 +3832,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
         {
             if (oc.Initializer != null) return Unsupported(oc, "constructor call combined with an object initializer");
             if (ctor.Parameters.Any(p => p.RefKind != RefKind.None)) return Unsupported(oc, "ref/out constructor argument");
-            var ctorArgs = string.Join(", ", (oc.ArgumentList?.Arguments ?? default).Select(a => Argument(a, ctor)));
+            var ctorArgs = string.Join(", ", ByPosition((oc.ArgumentList?.Arguments ?? default), ctor).Select(a => Argument(a, ctor)));
             return $"{FuncName(ctor)}({ctorArgs})";
         }
         if (type.TypeKind != TypeKind.Struct || (oc.ArgumentList?.Arguments.Count ?? 0) > 0)
@@ -3914,6 +3942,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
     {
         var recvType = Model(ea).GetTypeInfo(ea.Expression).Type;
         var args = ea.ArgumentList.Arguments;
+        if (OrderedElementAccess(ea, recvType) is { } orderedElement) return orderedElement;   // issue #181: the object, then the index
         if (Model(ea).GetSymbolInfo(ea).Symbol is IPropertySymbol { IsIndexer: true } indexer && recvType is INamedTypeSymbol { TypeKind: TypeKind.Struct } && !IsSpan(recvType))
         {
             var parts = AccessParts(ea);
@@ -3985,6 +4014,9 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
 
         // Issue #175: a delegate variable that += / -= or Heap.Free can release, given to a borrowed parameter, is held until the call returns.
         if (!_heldArgCalls.Contains(inv) && HeldArguments(inv, m) is { } heldArgs) return HeldArgumentCall(inv, m, heldArgs);
+
+        // Issue #181: the receiver and the arguments in C# order when more than one of them runs code (or reads what that code changes).
+        if (OrderedInvocation(inv, m) is { } ordered) return ordered;
 
         if (m.ContainingType?.SpecialType == SpecialType.System_String && m.Name == "Equals")
         {
@@ -4071,10 +4103,10 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
             {
                 // Pick() (x): evaluate the delegate once, into a temporary of a statement expression.
                 var tmp = $"_d{++_temp}";
-                var targs = inv.ArgumentList.Arguments.Select(a => Argument(a, m)).Prepend($"{tmp}.env");
+                var targs = ByPosition(inv.ArgumentList.Arguments, m).Select(a => Argument(a, m)).Prepend($"{tmp}.env");
                 return $"({{ {CType(Model(callee).GetTypeInfo(callee).Type!, callee)} {tmp} = {d}; {tmp}.fn({string.Join(", ", targs)}); }})";
             }
-            var dargs = inv.ArgumentList.Arguments.Select(a => Argument(a, m)).Prepend($"{d}.env");
+            var dargs = ByPosition(inv.ArgumentList.Arguments, m).Select(a => Argument(a, m)).Prepend($"{d}.env");
             return $"{d}.fn({string.Join(", ", dargs)})";
         }
 
@@ -4100,11 +4132,11 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
             {
                 // Pick().M(x): the interface value is evaluated once, into a temporary of a statement expression.
                 var it = $"_i{++_temp}";
-                var itArgs = inv.ArgumentList.Arguments.Select(a => Argument(a, m)).Prepend($"{it}.obj");
+                var itArgs = ByPosition(inv.ArgumentList.Arguments, m).Select(a => Argument(a, m)).Prepend($"{it}.obj");
                 return $"({{ {CType(Model(ifaceAccess.Expression).GetTypeInfo(ifaceAccess.Expression).Type!, inv)} {it} = {Expr(ifaceAccess.Expression, top: true)}; {it}.vt->{ViaBase(ifaceAccess.Expression, m)}{SlotName(m)}({string.Join(", ", itArgs)}); }})";
             }
             var target = Expr(ifaceAccess.Expression);
-            var callArgs = inv.ArgumentList.Arguments.Select(a => Argument(a, m)).Prepend($"{target}.obj");
+            var callArgs = ByPosition(inv.ArgumentList.Arguments, m).Select(a => Argument(a, m)).Prepend($"{target}.obj");
             return $"{target}.vt->{ViaBase(ifaceAccess.Expression, m)}{SlotName(m)}({string.Join(", ", callArgs)})";
         }
 
@@ -4127,7 +4159,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
         if (lib != null && lib.ConstructorArguments[0].Value is not "muimaster")
             _headers.Add(lib.ConstructorArguments[0].Value is "alib" ? "clib/alib_protos.h" : $"proto/{lib.ConstructorArguments[0].Value}.h");
 
-        var argList = inv.ArgumentList.Arguments.Select(a => Argument(a, m));
+        var argList = ByPosition(inv.ArgumentList.Arguments, m).Select(a => Argument(a, m));
         if (receiver != null)
             return InstanceCall(m, receiver, argList, (inv.Expression as MemberAccessExpressionSyntax)?.Expression is BaseExpressionSyntax);
         return $"{FuncName(m)}({string.Join(", ", argList)})";
@@ -4140,6 +4172,11 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
         var rightType = (a.Right is TupleExpressionSyntax ? rightInfo.ConvertedType : rightInfo.Type) as INamedTypeSymbol;
         if (rightType is not { IsTupleType: true }) return Unsupported(a, "deconstruction of anything but a tuple");
         var targets = new List<string?>();
+        // Issue #181: C# finds the places (their objects and indexes) before it evaluates the right side; where that side runs code and a
+        // place can move, its address goes into a temporary first.
+        var placesFirst = new StringBuilder();
+        var rightRuns = OrderRunsCode(a.Right);
+        var rightTouched = rightRuns ? Touched(new[] { a.Right }) : null;
         void Collect(SyntaxNode left)
         {
             switch (left)
@@ -4165,6 +4202,14 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
                 case ParenthesizedVariableDesignationSyntax nested:
                     foreach (var v in nested.Variables) Collect(v);
                     break;
+                case ExpressionSyntax other when rightRuns && ClassifyAddress(other, rightTouched) != Ev.Stable:
+                {
+                    var place = Expr(other);
+                    var pt = $"_q{++_temp}";
+                    placesFirst.Append($"__typeof__(&({place})) {pt} = &({place}); ");
+                    targets.Add($"*{pt}");
+                    break;
+                }
                 case ExpressionSyntax other:
                     targets.Add(Expr(other));
                     break;
@@ -4173,7 +4218,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
         Collect(a.Left);
         if (targets.Count != rightType.TupleElements.Length) return Unsupported(a, "nested deconstruction");
         var tmp = "es_t" + _patternTemp++;
-        var sb = new StringBuilder($"({{ {Decl(rightType, tmp, a)} = {Expr(a.Right, top: true)}; ");
+        var sb = new StringBuilder($"({{ {placesFirst}{Decl(rightType, tmp, a)} = {Expr(a.Right, top: true)}; ");
         for (var i = 0; i < targets.Count; i++)
             if (targets[i] != null) sb.Append($"{targets[i]} = {tmp}.Item{i + 1}; ");
         sb.Append("(void)0; })");
@@ -4529,6 +4574,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
     /// <summary>The address of the object an instance member is used on; <paramref name="recv"/> null means the current 'this'.</summary>
     private string? ReceiverOf(ExpressionSyntax? recv, SyntaxNode at, string name, string what)
     {
+        if (recv != null && _recvOverride.TryGetValue(Strip(recv), out var spilled)) return spilled;   // evaluated earlier, in C# order
         if (recv == null)
         {
             // Unqualified use: the receiver is the current 'this'.
@@ -4664,16 +4710,32 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
 
     /// <summary>Property write as a call of the setter. Only allowed as a statement (the value of the expression is not kept).</summary>
     private string PropertyWrite(IPropertySymbol p, ExpressionSyntax target, SyntaxNode whole, Func<string, string> newValue,
-        bool reads = true)
+        bool reads = true, ExpressionSyntax? assigned = null)
     {
         if (p.SetMethod == null) return Unsupported(whole, $"assignment to property '{p.Name}' without a setter");
         if (!IsStatementContext(whole)) return Unsupported(whole, "property assignment used as a value; make it a statement");
         var (recv, indexes) = AccessParts(target);
-        if (reads && recv != null && (!IsPure(recv) || !indexes.All(IsPure)))
+        // Issue #181: C# evaluates the object and the indexes, then (for op=) calls the getter, then evaluates the value. When the value
+        // runs code, they go into temporaries first, and so does the getter's result.
+        var order = false;
+        if (assigned != null && OrderRunsCode(assigned))
+        {
+            var touched = Touched(new[] { assigned });
+            var structRecv = recv != null && Model(recv).GetTypeInfo(recv).Type is { TypeKind: TypeKind.Struct };
+            order = reads || !p.IsStatic && recv != null && recv is not ThisExpressionSyntax && (structRecv ? ClassifyAddress(recv, touched) : Classify(recv, touched)) != Ev.Stable
+                || indexes.Any(i => Classify(i, touched) != Ev.Stable);
+        }
+        if (order && p.IsStatic)
+        {
+            if (!reads) return $"{FuncName(p.SetMethod)}({newValue("")})";
+            var sv = $"_q{++_temp}";
+            return $"({{ {Decl(p.Type, sv, whole)} = {PropertyRead(p, recv, target, indexes)}; {FuncName(p.SetMethod)}({newValue(sv)}); (void)0; }})";
+        }
+        if (order || reads && recv != null && (!IsPure(recv) || !indexes.All(IsPure)))
         {
             // Evaluate the receiver and the index arguments once into temporaries, then call the getter and the setter.
-            if (p.IsStatic || p.GetMethod == null)
-                return Unsupported(recv, "compound assignment or ++/-- on a property of a complex expression; assign it to a local first");
+            if (p.IsStatic || reads && p.GetMethod == null)
+                return Unsupported(recv ?? target, "compound assignment or ++/-- on a property of a complex expression; assign it to a local first");
             var rcv = ReceiverOf(recv, whole, p.Name, "instance property access");
             if (rcv == null) return "0";
             var n = _patternTemp++;
@@ -4685,9 +4747,14 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
                 sb.Append($"__typeof__({ix}) es_i{n}_{j} = {ix}; ");
                 names.Add($"es_i{n}_{j}");
             }
-            var list = string.Join(", ", names);
             var rest = names.Skip(1).ToList();
-            var current0 = InstanceCall(p.GetMethod, names[0], rest, recv is BaseExpressionSyntax);
+            var current0 = reads ? InstanceCall(p.GetMethod!, names[0], rest, recv is BaseExpressionSyntax) : "";
+            if (order && reads)
+            {
+                var cv = $"_q{++_temp}";
+                sb.Append($"{Decl(p.Type, cv, whole)} = {current0}; ");
+                current0 = cv;
+            }
             sb.Append($"{InstanceCall(p.SetMethod, names[0], rest.Append(newValue(current0)), recv is BaseExpressionSyntax)}; (void)0; }})");
             return sb.ToString();
         }
@@ -4723,14 +4790,14 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
     private string PropertyAssignment(IPropertySymbol p, AssignmentExpressionSyntax a)
     {
         if (a.IsKind(SyntaxKind.SimpleAssignmentExpression))
-            return PropertyWrite(p, a.Left, a, _ => SetterValue(p, a.Right), reads: false);
+            return PropertyWrite(p, a.Left, a, _ => SetterValue(p, a.Right), reads: false, assigned: a.Right);
         var token = a.OperatorToken.Text;
         var op = token.Substring(0, token.Length - 1);
         if (op == "?" ) return Unsupported(a, "??=");
         var user = Model(a).GetSymbolInfo(a).Symbol as IMethodSymbol;
         return PropertyWrite(p, a.Left, a, cur => user is { MethodKind: MethodKind.UserDefinedOperator }
             ? $"{FuncName(user)}({cur}, {Expr(a.Right, top: true)})"
-            : $"({cur} {op} {Expr(a.Right)})");
+            : $"({cur} {op} {Expr(a.Right)})", assigned: a.Right);
     }
 
     private string PropertyStep(IPropertySymbol p, ExpressionSyntax operand, SyntaxNode whole, bool increment)
