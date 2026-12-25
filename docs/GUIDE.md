@@ -26,9 +26,9 @@ esharp build --emit-only                     # writes obj/m68k/mygame.c, no C co
 
 `esharp new` writes a csproj that references **AmigaESharp.Sdk** (the runtime, the platform contracts with their host
 fakes, and the subset analyzer) at the tool's own version. The installed tool needs no checkout for `new`, `build`,
-`run`, `test`, `assets`, `addr` and `os4vm`. A checkout is still needed to build the `esharp-amiga-toolchain`,
+`run`, `test`, `assets`, `addr`, `os4vm` and `morphosvm`. A checkout is still needed to build the `esharp-amiga-toolchain`,
 `esharp-sdl`, `esharp-aros-hosted` and `esharp-aros-i386` images (the pinned m68k image works without one), and for the
-scripts in `tools/` other than the os4 VM helper and the MUI fetch script, which ship in the tool. To try a change before
+scripts in `tools/` other than the os4 and MorphOS VM helpers and the MUI fetch script, which ship in the tool. To try a change before
 it is released, pack it and install from a local folder feed:
 
 ```bash
@@ -334,7 +334,7 @@ A project whose csproj sets `EsOutputType` to `AmigaLibrary` builds an AmigaOS s
 calls it through the binding like any other Amiga library, and **each opener gets its own copy of the library's data**: two programs
 (or two OpenLibrary calls in one program) never see each other's static fields, objects or counters. Targets: m68k AmigaOS 3.x
 (`--target m68k`), AROS x86-64 (`--target aros`), AROS i386 (`--target aros-i386`) and AmigaOS 4 (`--target os4`); MorphOS stops with
-ES0134 (not done: there is no way to run it here). On the host and sdl a program that uses the library compiles its code in, and each
+ES0134 (not done yet; since #182 a MorphOS VM runs programs, so a MorphOS library is the next step). On the host and sdl a program that uses the library compiles its code in, and each
 opener still has its own data. `samples/amigalib` is a small library and `samples/amigalibdemo` a program that uses it.
 
 ```xml
@@ -966,6 +966,8 @@ esharp run samples/cards --docker <image> --headless --input "click 400,300;key 
 esharp test samples/language                                  # on the host: ok/FAIL lines, non-zero exit on FAIL
 esharp test samples/objects --target m68k --docker <image> --kickstart <rom>   # host and FS-UAE, compared
 esharp test samples/linq --target os4 --docker esharp-amiga-toolchain          # host and the AmigaOS 4.1 VM (ESHARP_OS4_VM)
+esharp test samples/linq --target morphos --docker esharp-amiga-toolchain      # host and the MorphOS VM (ESHARP_MORPHOS_VM)
+esharp run samples/gui --target morphos --docker esharp-amiga-toolchain --input "click 206,93;click 52,40" --screenshot shot.png   # MorphOS: input and screendump through QMP
 esharp test samples/language --target sdl --docker esharp-sdl                  # host and SDL (headless in the image)
 esharp test samples/language --target aros --docker esharp-amiga-toolchain     # host and hosted AROS x86-64 (esharp-aros-hosted image)
 esharp test samples/language --target aros-i386 --docker esharp-aros-i386      # host and hosted AROS i386 (esharp-aros-hosted-i386 image)
@@ -976,14 +978,16 @@ tools/aros-hosted/aros-hosted.sh cards --docker esharp-aros-hosted --shot shot.p
 
 - `--args "SEED=42 auto"` gives the same argument line to the program (`Args.Count`, `Args.Get`, `Args.Value`); `esharp test`
   passes it to both the host and the target run.
-- `esharp test` also shows the target program's return code (m68k, os4 and AROS: the shell's `RC` after the program; sdl: the
+- `esharp test` also shows the target program's return code (m68k, os4, morphos and AROS: the shell's `RC` after the program; sdl: the
   exit code) and fails when it is non-zero while the host returned 0. On hosted AROS a `Trap` line in AROS's debug output is a
   failure too. `--target aros` and `aros-i386` boot hosted AROS headless in the `esharp-aros-hosted` / `esharp-aros-hosted-i386`
   image (built from `docker/aros-hosted` in the repository; `--aros-image <image>` names another); `--docker` is the build's
-  toolchain image as usual. `--target morphos` says there is no runner yet.
+  toolchain image as usual. `--target morphos` boots the MorphOS VM in `ESHARP_MORPHOS_VM` (below).
 - `--input` scripts: `click X,Y;key 9;key 50+38` with display pixels and X11 key codes (`+` holds keys; needs libXtst),
   `rel DX,DY` moves, `press` clicks where the pointer is, `down`/`up` hold and release (a drag). On `os4` the QEMU monitor sends
-  the input and `key N` is an Amiga raw code; on `sdl` the program replays the script itself, with X,Y in its own screen pixels.
+  the input and `key N` is an Amiga raw code; on `morphos` QMP sends it to a USB tablet (`click X,Y` goes straight to the pixel;
+  `key N` is an Amiga raw code; start with `screen W,H` when the program has its own screen smaller than the display);
+  on `sdl` the program replays the script itself, with X,Y in its own screen pixels.
 - `--serial <file>` with `--trace` collects the Amiga serial port (`Trace`, `Trace.Where`); `esharp addr` maps a crash address or a
   `Trace.Where` line back to C# (see [Debugging](#debugging)).
 - Runs are unattended; `--timeout <sec>` (default 120) is the limit, and AROS needs about 20 s to boot.
@@ -1003,6 +1007,14 @@ FS-UAE cannot run the PowerPC builds.
 `esharp os4vm check|start|install-hook|remove-hook`, [tools/os4vm/README.md](../tools/os4vm/README.md)). Every run is a
 fresh boot on a throwaway overlay (about 10 to 15 s); never boot `amiga.img` by hand while a run is going. The VM and its
 AmigaOS files are yours and stay in their own directory.
+
+**MorphOS (QEMU).** `--target morphos` runs in a MorphOS 3.21 pegasos2 VM that you provide (`ESHARP_MORPHOS_VM`: `boot.img`
+from the ISO and an installed `mos.img`; helpers: `esharp morphosvm check|start|install-hook|remove-hook`,
+[tools/morphosvm/README.md](../tools/morphosvm/README.md), which also says how to install MorphOS in QEMU). QEMU's own firmware
+loads the MorphOS boot loader, so no Pegasos ROM is needed; input goes through an extra USB controller (OHCI) with a tablet and
+a keyboard. Every run is a fresh boot on a throwaway overlay (the program starts about 9 to 13 s after QEMU, before Ambient);
+never boot `mos.img` by hand while a run is going. `ESHARP_QEMU_DATA` names a folder with `pegasos2.dtb` when the QEMU package
+lacks it. The VM and its MorphOS files are yours and stay in their own directory.
 
 **Hosted AROS.** `tools/aros-hosted/aros-hosted.sh <sample> --docker esharp-aros-hosted [--shot f] [--input ...] [--wait n]
 [--log]` runs an `aros` (or, with `--arch i386`, `aros-i386`) build on hosted AROS under Xvfb, on a fresh copy of the image's
@@ -1118,11 +1130,12 @@ the Grim Reaper's `Function()+0x…`; every build writes `obj/<target>/<name>.ma
 ```
 esharp new [--library] <name> [--source [dir] | --package [version]]   new hello-world project (csproj, .vscode); --library: an E# library with a demo program and a local feed
 esharp build [path] [options]      check the subset, emit C, run the target C compiler (an EsOutputType AmigaLibrary project: a .library, .fd and binding)
-esharp run [path] [options]        build and run (m68k in FS-UAE, os4 in the VM, sdl on the desktop)
-esharp test [path] [options]       run on the host; with --target m68k|os4|aros|aros-i386|sdl also on the target, and compare
+esharp run [path] [options]        build and run (m68k in FS-UAE, os4 and morphos in their VMs, sdl on the desktop)
+esharp test [path] [options]       run on the host; with --target m68k|os4|morphos|aros|aros-i386|sdl also on the target, and compare
 esharp assets [dir|assets.json] [--force]   PNG, ILBM and WAV to Assets.g.cs
 esharp addr <exe | dir> [<where>] [--target <t>] [--docker [image] | --toolchain <dir>]   crash address to C# file:line
 esharp os4vm check|start|install-hook|remove-hook   AmigaOS 4.1 QEMU VM helpers
+esharp morphosvm check|start|install-hook|remove-hook   MorphOS QEMU VM helpers
 esharp precompile <library dir> --dll <dll> --out <dir> [--targets <a;b>] [--docker [image]] [--image <t>=<image>]   an E# library's per-target binaries (run by dotnet pack)
 esharp verify-package <nupkg | folder> [--docker [image]] [--image <t>=<image>]   rebuild a package's binaries from its sources and compare the bytes
 esharp doctor [--target <name> [--toolchain <dir>]]   what builds and runs here: Docker images, local toolchains, emulators
@@ -1140,5 +1153,6 @@ esharp --version
 | `tools/aros-hosted` | run an AROS build on hosted AROS (in the image or from an extracted nightly with `AROS_HOSTED=<dir>`) |
 | `tools/mui` | fetch classic MUI into a per-user cache |
 | `tools/os4vm` | the AmigaOS 4.1 VM helpers |
+| `tools/morphosvm` | the MorphOS VM helpers |
 | `tools/package-smoke.sh` | install the packed tool from a folder feed and exercise it |
 | `tools/local-toolchain/compare.sh` | copy the m68k toolchain out of the pinned image, build samples with `--toolchain` and with `--docker`, compare the bytes (also in CI) |

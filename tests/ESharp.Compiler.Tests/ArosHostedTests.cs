@@ -82,24 +82,11 @@ public class ArosHostedTests
     }
 
     [Fact]
-    public void Test_targets_include_aros_and_morphos_says_it_has_no_runner()
+    public void Test_targets_include_aros_and_morphos()
     {
-        foreach (var t in new[] { "m68k", "os4", "sdl", "aros", "aros-i386" }) Assert.Null(Program.TestTargetError(t));
-        Assert.StartsWith("no runner for morphos", Program.TestTargetError("morphos"));
+        foreach (var t in new[] { "m68k", "os4", "morphos", "sdl", "aros", "aros-i386" }) Assert.Null(Program.TestTargetError(t));
+        Assert.Contains("morphos in the MorphOS VM (ESHARP_MORPHOS_VM)", Program.TestTargetError("amiga"));
         Assert.Contains("not 'amiga'", Program.TestTargetError("amiga"));
-    }
-
-    [Fact]
-    public void Morphos_test_fails_with_the_no_runner_message()
-    {
-        var err = new StringWriter();
-        var saved = Console.Error;
-        Console.SetError(err);
-        int rc;
-        try { rc = Program.Test(new[] { "nowhere", "--target", "morphos" }); }
-        finally { Console.SetError(saved); }
-        Assert.Equal(1, rc);
-        Assert.Contains("no runner for morphos", err.ToString());
     }
 
     private static readonly TestReport Host = TestReport.Parse("ok a\nok b\n");

@@ -95,6 +95,9 @@ dotnet run --project tools/BindGen -- check <dir with the AROS muimaster_lib.fd>
 ESHARP_OS4_VM=<AmigaOS 4.1 VM dir> dotnet run --project src/ESharp.Cli -- test samples/linq --target os4 --docker esharp-amiga-toolchain   # host vs AmigaOS 4.1 in QEMU pegasos2 (overlay boot, ~15 s; tools/os4vm/README.md)
 ESHARP_OS4_VM=<AmigaOS 4.1 VM dir> dotnet run --project src/ESharp.Cli -- run samples/cards --target os4 --docker esharp-amiga-toolchain --screenshot shot.png   # screendump after SHOT; --trace --serial f for Trace lines; no --input yet
 ESHARP_OS4_VM=<AmigaOS 4.1 VM dir> python3 -I tools/os4vm/os4vm.py check|start|install-hook|remove-hook   # VM helpers: start = VNC 127.0.0.1:5901 on an overlay; the hook is a one-time change to amiga.img (a one-time change to your own VM image)
+ESHARP_MORPHOS_VM=<MorphOS VM dir> dotnet run --project src/ESharp.Cli -- test samples/language --target morphos --docker esharp-amiga-toolchain   # host vs MorphOS 3.21 in QEMU pegasos2 (boot.img + mos.img; overlay boot, program at ~9-13 s; output followed in a RAM: file, RawPutChar to serial; ESHARP_QEMU_DATA=<dir with dtb/pegasos2.dtb> if QEMU lacks it; tools/morphosvm/README.md)
+ESHARP_MORPHOS_VM=<MorphOS VM dir> dotnet run --project src/ESharp.Cli -- run samples/gui --target morphos --docker esharp-amiga-toolchain --input "click 206,93;click 52,40" --screenshot shot.png   # QMP tablet input (MorphOS's 1.1115 stretch undone), screendump after SHOT; cards: --input "screen 320,200;click 80,140;click 240,140;key 69" (X,Y in the program screen's pixels)
+ESHARP_MORPHOS_VM=<MorphOS VM dir> python3 -I tools/morphosvm/morphosvm.py check|start|install-hook|remove-hook   # VM helpers (also esharp morphosvm ...): start = VNC 127.0.0.1:5902 on an overlay; install-hook types into Ambient's Execute Command requester, backs mos.img up next to it, commits, checks by a second boot
 dotnet run --project tools/BindGen -- compare <aros include dir> <fd dir> lowlevel asl   # AROS headers vs the m68k toolchain's fd files (ndk/lib/fd); fd versions are right for the classic OS
 tools/BindGen/layouts.sh                                  # re-measure struct offsets (tools/BindGen/structs.txt) for m68k, AROS x86-64 and AROS i386 (esharp-aros-i386) into src/ESharp.Platform/Layout.g.cs (docker)
 tools/hwpack/build.sh <m68k image>                       # build the real-hardware test pack into obj/hwtest (run with Execute RunAll on the Amiga; README.txt in the pack)
@@ -159,7 +162,8 @@ Requires the .NET 10 SDK (`global.json`). `src/ESharp.Analyzers` stays on `netst
 cannot run the PowerPC builds. `--target os4` runs in an AmigaOS 4.1 QEMU pegasos2 VM instead
 (`ESHARP_OS4_VM`, `tools/os4vm/README.md`): every run is a fresh boot on a throwaway overlay, so never boot `amiga.img`
 by hand while a run is going (one VM at a time; the CLI refuses then). The OS4 VM is the contributor's own and its AmigaOS files stay in its own directory: never copy
-them into the repo or any output. MorphOS and PowerPC real hardware: not done yet.
+them into the repo or any output. `--target morphos` does the same with a MorphOS 3.21 VM (`ESHARP_MORPHOS_VM`, `mos.img`,
+`tools/morphosvm/README.md`); the same rules apply to its MorphOS files. PowerPC real hardware: not done yet.
 
 ## Dev host (Linux, possibly shared)
 
@@ -176,4 +180,4 @@ is Kickstart 3.1 (40.069) on `--model A1200` (default). Kickstart 2.04 / A500+ i
 
 ## Next up
 
-See "Next" in `docs/STATUS.md` and the open GitHub issues (tracker #6, v2 epic #5). At the time of writing: the classic A1200 baseline (Kickstart 3.1 in FS-UAE), AmigaOS 4.1 in the QEMU VM, hosted AROS x86-64 and the `sdl` target all run the samples; the packages are on nuget.org. Open: local toolchains on macOS and Windows and for the non-m68k targets (#122 part 2; part 1 and docs/design/TOOLCHAINS.md done), real hardware (#7), MorphOS and PowerPC hardware runs, Windows (#11), a MorphOS `.library` (#154: the library template, precompiled package binaries, the `.library` for m68k, AROS x86-64 and i386 and AmigaOS 4, and per-opener data on sdl are done; #31 itself is done), and the v2 items. Kickstart 2.04 / A500+ is no longer part of the test matrix.
+See "Next" in `docs/STATUS.md` and the open GitHub issues (tracker #6, v2 epic #5). At the time of writing: the classic A1200 baseline (Kickstart 3.1 in FS-UAE), AmigaOS 4.1 in the QEMU VM, hosted AROS x86-64 and the `sdl` target all run the samples; the packages are on nuget.org. Open: local toolchains on macOS and Windows and for the non-m68k targets (#122 part 2; part 1 and docs/design/TOOLCHAINS.md done), real hardware (#7), PowerPC hardware runs (MorphOS runs in a QEMU VM since #182), Windows (#11), a MorphOS `.library` (next for #182; #154: the library template, precompiled package binaries, the `.library` for m68k, AROS x86-64 and i386 and AmigaOS 4, and per-opener data on sdl are done; #31 itself is done), and the v2 items. Kickstart 2.04 / A500+ is no longer part of the test matrix.

@@ -20,7 +20,8 @@ Usage:
   esharp build [path] [options]     Check the subset, emit C, and run the target C compiler (a project whose csproj sets
                                     EsOutputType AmigaLibrary: an Amiga shared library, its .fd file and C# binding; m68k, aros, os4)
   esharp run [path] [options]       Build for m68k and run it in FS-UAE (or --target sdl: run it through SDL;
-                                    --target os4: run it in the AmigaOS 4.1 QEMU VM named by ESHARP_OS4_VM)
+                                    --target os4: run it in the AmigaOS 4.1 QEMU VM named by ESHARP_OS4_VM,
+                                    --target morphos: in the MorphOS QEMU VM named by ESHARP_MORPHOS_VM)
   esharp assets [dir|assets.json] [--force]
                                     Convert PNGs to planar chip data: writes Assets.g.cs next to the manifest
                                     (only when stale; build and run do this automatically)
@@ -28,11 +29,15 @@ Usage:
                                     Map a crash address to the C# file:line or the nearest symbol: m68k <hunk> <hex offset>,
                                     AROS <segment> <offset>, os4 <section> <offset>, or Function+0x48 (docs/DEBUGGING.md)
   esharp test [path] [options]      Run the project on the host; with --target m68k --docker also on the Amiga (or
-                                    --target os4 --docker also in the AmigaOS 4.1 VM, --target aros or aros-i386 also on
+                                    --target os4 --docker also in the AmigaOS 4.1 VM, --target morphos --docker in the
+                                    MorphOS VM, --target aros or aros-i386 also on
                                     hosted AROS in Docker, or --target sdl --docker also through SDL, headless), and compare
   esharp os4vm check|start|install-hook|remove-hook [options]
                                     Helpers for the AmigaOS 4.1 QEMU VM in ESHARP_OS4_VM (python3; see the README.md
                                     in the os4vm folder next to esharp.dll)
+  esharp morphosvm check|start|install-hook|remove-hook [options]
+                                    Helpers for the MorphOS QEMU VM in ESHARP_MORPHOS_VM (python3; see the README.md
+                                    in the morphosvm folder next to esharp.dll)
   esharp precompile <library dir> --dll <dll> --out <dir> [--targets <a;b>] [--docker [image]] [--image <target>=<image>]
                                     Build the precompiled per-target binaries of an E# library (esharp-bin/<target>/library.a
                                     and binary.json); the AmigaESharp.Sdk pack step runs this at dotnet pack (EsPrecompile)
@@ -66,12 +71,12 @@ Build options:
   --trace           Define TRACE: keep Trace.Write/Line/Value calls (serial output); without it they compile to nothing
   --from-source     Compile the E# library packages from their sources even where a precompiled binary for the target fits
 
-Run options (build options also apply; run is m68k, os4 or sdl):
+Run options (build options also apply; run is m68k, os4, morphos or sdl):
   --headless        No window: run on a virtual display, print the program's output, exit
                     (sdl: SDL's offscreen video and dummy audio, inside the --docker image if given)
                     (os4 runs are always unattended: no window; --screenshot uses the QEMU monitor's
                     screendump, --serial collects the kernel debug lines such as Trace; --input goes through the
-                    QEMU monitor, see below)
+                    QEMU monitor, see below; morphos runs the same way, through QEMU's QMP socket)
   --timeout <sec>   Headless time limit (default 120; AROS needs ~20 s to boot)
   --mui <3.8|5>     m68k (FS-UAE) only: mount MUI 3.8 or 5 from the per-user cache (or set ESHARP_MUI); get it first with
                     bash <esharp folder>/mui/fetch-mui.sh <3.8|5> (tools/mui/ in a checkout; shareware, never shipped)
@@ -83,12 +88,14 @@ Run options (build options also apply; run is m68k, os4 or sdl):
   --fsuae <path>    FS-UAE executable (or set ESHARP_FSUAE)
   --screenshot <png> Headless only: when the program prints SHOT, save the emulator screen to a PNG (needs xwd)
   --serial <file>   Headless only: write the program's serial output (Trace) to this file, and print it after the run
-  --args <line>     Arguments for the program (Args.Count, Args.Get, Args.Value): ""SEED 42 AUTO"" (run: m68k, sdl, os4; test: the host and the target)
+  --args <line>     Arguments for the program (Args.Count, Args.Get, Args.Value): ""SEED 42 AUTO"" (run: m68k, sdl, os4, morphos; test: the host and the target)
   --input <script>  Headless only: after SHOT send mouse/keyboard input to the emulator (before the screenshot):
                     ""click X,Y;key 9;key 50+38"" with display pixels and X11 key codes, + holds keys (needs libXtst);
                     ""rel DX,DY"" moves, ""press"" clicks where the pointer is, ""down""/""up"" hold and release (a drag)
                     os4: the QEMU monitor sends it: click X,Y moves the pointer to X,Y of the screen (from the top-left
                     corner), rel DX,DY moves it, down/up hold and release, and key N takes an AMIGA RAW key code (Esc is 69, 96+32 is Shift+A)
+                    morphos: QMP sends it to a USB tablet: click X,Y goes straight to pixel X,Y of the display, rel, down, up
+                    and key N (an Amiga raw key code) as for os4
                     sdl: the same script is replayed by the program itself after SHOT, with X,Y in the program's
                     screen pixels; the screenshot is the program's own frame (both also work without --headless)
 
@@ -97,12 +104,14 @@ Test options (esharp test; a program prints ""ok NAME"" / ""FAIL NAME"" lines):
   FS-UAE (--docker, --kickstart, --model, --fsuae, --timeout as for run), then reports checks that differ.
   With --target os4 it builds for os4 and boots the AmigaOS 4.1 VM in ESHARP_OS4_VM (QEMU pegasos2, on a throwaway
   overlay, unattended; tools/os4vm/README.md) and compares the same way; --timeout covers the boot (about 10 s).
+  With --target morphos the same in the MorphOS VM in ESHARP_MORPHOS_VM (tools/morphosvm/README.md; the boot to the
+  program takes about 15 s).
   With --target sdl it builds for sdl and runs it headless (in the --docker image if given) and compares the same way.
   With --target aros or aros-i386 it builds for that target (--docker: the toolchain image) and boots hosted AROS headless
   in the esharp-aros-hosted (or esharp-aros-hosted-i386) image, built from docker/aros-hosted in the E# repository;
   --aros-image <image> names another. A ""Trap"" line in AROS's debug output counts as a failure.
-  The target program's return code is shown (m68k, os4, aros: the shell's RC after it; sdl: the exit code) and fails
-  the test when it is non-zero while the host returned 0. morphos has no runner.
+  The target program's return code is shown (m68k, os4, morphos, aros: the shell's RC after it; sdl: the exit code) and
+  fails the test when it is non-zero while the host returned 0.
   --args ""<line>"" gives the same argument line to the host run and the target run (split at spaces, ""quoted text"" kept).
   Exit code is non-zero on any FAIL, crash, build error, host/target difference or non-zero target return code.
 
@@ -130,7 +139,8 @@ Targets:
             "addr" => Addr.Run(args.Skip(1).ToArray()),
             "assets" => Assets(args.Skip(1).ToArray()),
             "test" => Test(args.Skip(1).ToArray()),
-            "os4vm" => Os4VmHelper(args.Skip(1).ToArray()),
+            "os4vm" => VmHelper("os4vm", args.Skip(1).ToArray()),
+            "morphosvm" => VmHelper("morphosvm", args.Skip(1).ToArray()),
             "doctor" => Doctor.Run(args.Skip(1).ToArray()),
             "precompile" => Precompile.Run(args.Skip(1).ToArray()),
             "verify-package" => Precompile.Verify(args.Skip(1).ToArray()),
@@ -150,7 +160,7 @@ Targets:
         string? kickstart = Environment.GetEnvironmentVariable("ESHARP_KICKSTART");
         string model = "A1200";
         string? fsuae = null;
-        bool amiga = false, sdl = false, os4 = false;
+        bool amiga = false, sdl = false, os4 = false, morphos = false;
         TargetInfo? aros = null;           // aros or aros-i386: hosted AROS in Docker
         string? arosImage = null;
         var amigaOnly = new List<string>();   // options that only matter with --target m68k
@@ -174,8 +184,8 @@ Targets:
                 case "--target" when i + 1 < args.Length:
                     var t = args[++i];
                     if (TestTargetError(t) is { } targetError) return Fail(targetError);
-                    if ((amiga || sdl || os4 || aros != null)) return Fail("test takes one --target");
-                    if (t == "m68k") amiga = true; else if (t == "os4") os4 = true; else if (t == "sdl") sdl = true;
+                    if ((amiga || sdl || os4 || morphos || aros != null)) return Fail("test takes one --target");
+                    if (t == "m68k") amiga = true; else if (t == "os4") os4 = true; else if (t == "morphos") morphos = true; else if (t == "sdl") sdl = true;
                     else aros = Targets.Find(t);
                     buildArgs.Add("--target"); buildArgs.Add(t);
                     break;
@@ -197,7 +207,7 @@ Targets:
         }
 
         if (Os4Vm.ProgramArgsError(programArgs) is { } testArgsError) return Fail(testArgsError);
-        if ((muiOption ?? workbenchOption) != null && (sdl || os4 || aros != null)) return Fail(MuiTargetError(sdl ? "sdl" : os4 ? "os4" : aros!.Name));
+        if ((muiOption ?? workbenchOption) != null && (sdl || os4 || morphos || aros != null)) return Fail(MuiTargetError(sdl ? "sdl" : os4 ? "os4" : morphos ? "morphos" : aros!.Name));
         if (arosImage != null && aros == null) return Fail("--aros-image is for --target aros or aros-i386 (the hosted AROS image to run in)");
         string? muiDrawer = null, workbench = null;
         if (amiga && MuiDrawer(muiOption, workbenchOption, out muiDrawer, out workbench) is { } testMuiError) return Fail(testMuiError);
@@ -205,12 +215,13 @@ Targets:
 
         var files = CollectSources(path);
         if (files.Count == 0) return Fail($"no .cs files found in '{path}'");
-        if (sdl || os4 || aros != null) amigaOnly.RemoveAll(o => o == "--docker");
-        if (!amiga && !sdl && !os4 && aros == null && toolchainOptions.Count > 0)
+        var otherTarget = sdl || os4 || morphos || aros != null;
+        if (otherTarget) amigaOnly.RemoveAll(o => o == "--docker");
+        if (!amiga && !otherTarget && toolchainOptions.Count > 0)
             Console.Error.WriteLine($"esharp: warning: {string.Join(", ", toolchainOptions.Distinct())} ignored: the test only runs on the host; add a --target to also build and run it there");
         if (!amiga && amigaOnly.Count > 0)
             Console.Error.WriteLine($"esharp: warning: {string.Join(", ", amigaOnly.Distinct())} ignored, because " +
-                (sdl || os4 || aros != null ? "they only matter for --target m68k" : "the test only runs on the host; add --target m68k to also run in FS-UAE"));
+                (otherTarget ? "they only matter for --target m68k" : "the test only runs on the host; add --target m68k to also run in FS-UAE"));
         var repo = SourceTree.HostSide();
         if (repo == null) return Fail("cannot find the E# host libraries (the host folder next to esharp.dll) or an E# source tree; reinstall AmigaESharp.Tool or set ESHARP_ROOT to a checkout");
         var baseDir = Directory.Exists(path) ? path : Path.GetDirectoryName(Path.GetFullPath(path)) ?? ".";
@@ -282,6 +293,18 @@ Targets:
             if (!CompareWithHost(hostReport, host.Exit, TestReport.Parse(output), "OS4", info.ReturnCode)) failed = true;
         }
 
+        if (morphos)
+        {
+            Console.WriteLine("\nMorphOS (morphos, QEMU pegasos2 VM):");
+            buildArgs.Insert(0, path);
+            var rc = Build(buildArgs.ToArray(), out var exe);
+            if (rc != 0 || exe == null) return Fail("morphos build failed");
+            var info = new RunInfo();
+            var (exit, output) = MorphOsVm.Run(exe, TimeSpan.FromSeconds(timeout), DockerImage(buildArgs, Targets.MorphOs), null, programArgs: programArgs, info: info, localCc: LastLocalCompiler);
+            if (exit != 0) return Fail("the morphos run failed (see above)");
+            if (!CompareWithHost(hostReport, host.Exit, TestReport.Parse(output), "MorphOS", info.ReturnCode)) failed = true;
+        }
+
         if (aros != null)
         {
             var image = arosImage ?? ArosHosted.DefaultImage(aros);
@@ -313,10 +336,9 @@ Targets:
     /// <summary>Why <c>esharp test --target t</c> cannot run, or null for a target it runs on.</summary>
     internal static string? TestTargetError(string target) => target switch
     {
-        "m68k" or "os4" or "sdl" or "aros" or "aros-i386" => null,
-        "morphos" => "no runner for morphos: esharp test cannot run MorphOS programs yet (no emulator or VM harness); " +
-                     "build them with esharp build --target morphos --docker <image> and run them on a MorphOS machine",
-        _ => $"test runs on the host, and with --target m68k also in FS-UAE, os4 in the AmigaOS 4.1 VM (ESHARP_OS4_VM), aros or aros-i386 " +
+        "m68k" or "os4" or "morphos" or "sdl" or "aros" or "aros-i386" => null,
+        _ => $"test runs on the host, and with --target m68k also in FS-UAE, os4 in the AmigaOS 4.1 VM (ESHARP_OS4_VM), " +
+             $"morphos in the MorphOS VM (ESHARP_MORPHOS_VM), aros or aros-i386 " +
              $"on hosted AROS in Docker (esharp-aros-hosted images) or sdl through SDL (headless); not '{target}'",
     };
 
@@ -392,10 +414,10 @@ Targets:
         return 0;
     }
 
-    /// <summary>`esharp os4vm ...`: the VM helper script shipped next to the CLI (tools/os4vm/os4vm.py in the repository).</summary>
-    private static int Os4VmHelper(string[] args)
+    /// <summary>`esharp os4vm ...` and `esharp morphosvm ...`: the VM helper script shipped next to the CLI (tools/&lt;name&gt;/&lt;name&gt;.py in the repository).</summary>
+    private static int VmHelper(string name, string[] args)
     {
-        var script = Path.Combine(AppContext.BaseDirectory, "os4vm", "os4vm.py");
+        var script = Path.Combine(AppContext.BaseDirectory, name, name + ".py");
         if (!File.Exists(script)) return Fail($"missing {script}; reinstall AmigaESharp.Tool");
         var psi = new ProcessStartInfo("python3") { UseShellExecute = false };
         psi.ArgumentList.Add("-I");
@@ -409,7 +431,7 @@ Targets:
         }
         catch (System.ComponentModel.Win32Exception)
         {
-            return Fail("python3 not found; esharp os4vm needs Python 3");
+            return Fail($"python3 not found; esharp {name} needs Python 3");
         }
     }
 
@@ -874,8 +896,16 @@ Targets:
             var (exit, _) = Os4Vm.Run(os4Exe, TimeSpan.FromSeconds(timeout), DockerImage(buildArgs, Targets.Os4), screenshot, serial, input: input, programArgs: programArgs, localCc: LastLocalCompiler);
             return exit;
         }
+        if (string.Equals(targetName, "morphos", StringComparison.OrdinalIgnoreCase))
+        {
+            if (Os4Vm.ProgramArgsError(programArgs) is { } mosArgsError) return Fail(mosArgsError);
+            var mosRc = Build(buildArgs.ToArray(), out var mosExe);
+            if (mosRc != 0 || mosExe == null) return mosRc;
+            var (exit, _) = MorphOsVm.Run(mosExe, TimeSpan.FromSeconds(timeout), DockerImage(buildArgs, Targets.MorphOs), screenshot, serial, input: input, programArgs: programArgs, localCc: LastLocalCompiler);
+            return exit;
+        }
         if (targetName != "m68k")
-            return Fail("run uses FS-UAE, which emulates 68k Amigas only, an AmigaOS 4.1 QEMU VM (--target os4, ESHARP_OS4_VM), or SDL on this machine; use --target m68k, os4 or sdl" +
+            return Fail("run uses FS-UAE, which emulates 68k Amigas only, an AmigaOS 4.1 QEMU VM (--target os4, ESHARP_OS4_VM), a MorphOS QEMU VM (--target morphos, ESHARP_MORPHOS_VM), or SDL on this machine; use --target m68k, os4, morphos or sdl" +
                 (targetName is "aros" or "aros-i386" ? " (AROS: esharp test --target " + targetName + " runs it on hosted AROS; tools/aros-hosted/aros-hosted.sh in the E# repository adds screenshots and input)" : ""));
 
         if (kickstart != null)
@@ -896,6 +926,7 @@ Targets:
     private static string MuiTargetError(string target) => target switch
     {
         "os4" => "--mui is for the m68k FS-UAE path only: the AmigaOS 4.1 VM has MUI 5 installed (ESHARP_OS4_VM)",
+        "morphos" => "--mui is for the m68k FS-UAE path only: MorphOS has MUI built in (ESHARP_MORPHOS_VM)",
         "aros" or "aros-i386" => "--mui is for the m68k FS-UAE path only: AROS has Zune, its own MUI implementation",
         _ => $"--mui is for the m68k FS-UAE path only (target {target})",
     };

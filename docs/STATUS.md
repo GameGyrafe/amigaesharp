@@ -10,6 +10,70 @@ The minimum system is now an **Amiga 1200: 68020, AGA, 2 MB chip RAM, Kickstart 
 - **Kept on purpose:** `HasAga()` and `HasRtg()` with their fallbacks. A classic A1200 always has AGA, but PowerPC, RTG-only and AROS targets may not, so the checks stay as the portable way to ask. **Not yet done:** using 68020 instructions deliberately and AROS (a new target, untested).
 - Verified after the change: all 17 samples built with `-m68020` and run on Kickstart 3.1 (A1200) in FS-UAE: 300 `ok` lines, no `FAIL` (the script shows only the last 25 lines of each sample, so long ones are truncated), 136 unit tests pass. Not verified: PowerPC, real hardware, a 68000/Kickstart 2.04 run (no longer supported).
 
+## MorphOS runner: `esharp run/test --target morphos` in a QEMU pegasos2 VM (issue #182, step 2)
+
+The morphos target now runs, unattended, in a MorphOS 3.21 VM in QEMU 10.2 (`-M pegasos2`, QEMU's own Virtual Open Firmware
+loading the MorphOS `boot.img`, no firmware ROM), which the maintainer owns; no MorphOS file is in the repo. `ESHARP_MORPHOS_VM`
+names the VM directory (`boot.img`, `mos.img`, optional `qemu-data`); `ESHARP_QEMU_DATA` adds a QEMU data dir (this host's QEMU
+package lacks `pegasos2.dtb`). Set-up, QEMU options, the OHCI controller, the tablet stretch and the hook:
+[tools/morphosvm/README.md](../tools/morphosvm/README.md). The design follows the os4 runner (`MorphOsVm.cs` next to `Os4Vm.cs`,
+which shares its lock, stale-pid, CD and helper-build code):
+
+- **Each run** boots a fresh qcow2 overlay of `mos.img` (deleted afterwards; `mos.img` is never opened for writing by a run) with
+  a CD labelled `ESTEST` (the program, `autorun`, `estype`). A one-time hook at the end of `S:User-Startup` executes
+  `ESTEST:autorun` when that volume is there; the MorphOS Startup-Sequence runs `S:User-Startup` just before `LoadWB`, so the
+  program starts before Ambient, 9 to 13 s after QEMU starts. A whole `esharp run samples/hello --target morphos` takes 15 to
+  19 s (6 runs).
+- **Output:** `tools/morphosvm/estype.c` (built with `ppc-morphos-gcc -noixemul`, embedded in esharp) writes lines with exec's
+  `RawPutChar`, which MorphOS sends to the serial port (a time stamp `12.345| ` in front of each line, which the host removes).
+  The program's output is appended to `RAM:esharp-out` and `estype -f` follows that file in the background, so lines arrive while
+  the program runs. **Found (verified):** the MorphOS pipe (`program | estype`, the os4 way) hands the output over only when the
+  program ends: two lines four seconds apart arrived together, and `samples/gui` never showed `SHOT` while it waited for a
+  click. With the follower they arrive four seconds apart and `SHOT` comes in time. The pipe also delivers one empty line
+  first, as on AmigaOS 4.1. 300 lines of up to 310 characters and a 3000-character line came through complete and in order
+  (checked with the piped helper, before the follower). The return code is a marker after the program (`$RC`).
+- **Screenshot, input, quit** go through QEMU's QMP socket (`screendump`, `input-send-event`, `quit`). Input: a USB tablet and
+  keyboard on an extra PCI OHCI controller (MorphOS cannot use the board's VIA USB, and the PS/2 mouse buttons do nothing).
+  **Found (verified):** MorphOS maps the tablet's range onto the front screen, not the display (a 320x200 program screen in a
+  640x480 mode gets the whole range), and stretches it by about 1.1115 / 1.1117 around that screen's centre; the runner undoes
+  that. `click X,Y` uses display pixels, `screen W,H` first switches to the pixels of a smaller program screen.
+- **Hook:** `esharp morphosvm install-hook` (and `remove-hook`) types `Execute >NIL: ESTEST:change` into Ambient's Execute
+  Command requester (Right Amiga+E, Right Amiga+X to clear the field it fills with the last command), waits for the
+  confirmation on the serial port, copies `mos.img` to a backup next to it, commits the overlay and checks the result in a
+  second boot.
+- **Trace on MorphOS:** `Trace.Write/Line/Value` used to compile to nothing on MorphOS; they now call `RawPutChar` (as on AROS).
+- **Build fixes for MorphOS found by the runs** (gcc 15 makes `-Wincompatible-pointer-types` an error, and the MorphOS proto
+  macros assign each argument to the declared parameter type): library calls pass pointer arguments through `void *` on MorphOS
+  only (`samples/names` and `samples/dates` did not build before; the C of the other targets is unchanged), and the timer base is
+  declared `struct Library *` on MorphOS, as its `proto/timer.h` has it (`samples/fontasset` and `samples/dbuffer` did not build
+  before). `samples/memory`: MorphOS's `AvailMem(MEMF_CHIP)` stays at 2088960 across a 4096-byte chip allocation (no separate
+  chip RAM), so that check is skipped there with a note giving the numbers.
+- **Verified (2026-12-25, MorphOS 3.21, QEMU 10.2.1, the maintainer's VM; host vs MorphOS, `esharp test --target morphos --docker
+  esharp-amiga-toolchain`, each 0 FAIL, return code 0, they agree):** language 39 ok, collections 20, closures 38, linq 37,
+  phase2 32, objects 24, generics 24, inherit 24, patterns 23, refs 18, lambdas 16, operators 20, properties 18, names 12,
+  dates 19, iff 34 (with iffparse.library, which MorphOS has), memory 19; samples/hello prints `Hello from E#!` on both (no ok
+  lines, so `esharp test` says TEST FAILED for it on the host too). `samples/retcode --args TARGETRC=5`: 1 ok, "MorphOS returned 5,
+  the host 0", TEST FAILED as meant. `samples/trace --trace --serial f`: the Trace lines (trace start ... trace end) reach the file.
+  `samples/cards`: 15 of 20 checks without input, as on m68k; `run --screenshot` shows the 320x200 game screen in the corner of
+  the 640x480 mode (green table, header bar, the card face and back, the two buttons), looked at with shotmap; `run --input
+  "screen 320,200;click 80,140;click 240,140;key 69"`: the program saw the clicks at exactly (80,140) and (240,140) ("guess
+  higher: right", "guess lower: right"), then quit on Esc. `samples/gui` (GadTools on the Workbench screen, opened before
+  Ambient): `--input "click 206,93;click 52,40"` hit the Hello button and the close gadget: 7 ok lines, "reply: Hello, Amiga!".
+  The VM unit test (`MorphOsVmTests.Program_runs_in_the_morphos_vm_when_one_is_configured`, with `ESHARP_MORPHOS_VM_TESTS=1`):
+  output, return code 5, the Trace line and a screenshot. The hook was installed on `mos.img` with `install-hook` (backup made,
+  check boot saw it).
+- **Failing on MorphOS (recorded, issue #189):** pixel read-backs on the program's screen: `samples/fontasset` 14 ok, 7 FAIL
+  (every check that compares drawn glyphs pixel for pixel) and `samples/dbuffer` 24 ok, 6 FAIL (clipped rectangles and blits,
+  text in the back buffer, the last frame after turning double buffering off). Not investigated here.
+- **Seen once:** one boot (of about 40) stopped after the kernel mounted the CD: no output, the run ended at its timeout; the
+  same sample passed on the next run, and 6 runs of hello in a row all passed. A run that times out now saves the screen as
+  `obj/morphos/run/timeout.png`.
+- **Not verified:** `remove-hook` (not run: the hook stays installed); a crash on MorphOS (what the screen and serial show, and
+  that the run ends at the timeout); the tablet stretch on screens other than 1920x1080 and 320x200; drags (`down`/`rel`/`up`)
+  on MorphOS; the other samples (sound, MUI, BOOPSI, requesters, fonts, joystick, timing, interrupts, rtg, aga, screen,
+  rummy, wbstart, packages); `--toolchain` with a local `ppc-morphos-gcc` for the helper; real MorphOS hardware. A MorphOS
+  `.library` is still refused (ES0134); it is the next step of #182.
+
 ## Amiga shared libraries from E# (issue #154, part 3)
 
 A project with `EsOutputType` `AmigaLibrary` builds an AmigaOS shared library: `esharp build` writes `obj/<target>/<name>.library`, a
@@ -18,7 +82,8 @@ it through the binding. Each opener has its own copy of the library's E# data (t
 docs/GUIDE.md, "Amiga shared libraries (.library)"; how it is built: docs/ARCHITECTURE.md, "Amiga shared libraries". m68k AmigaOS 3.x
 first (below), then AROS x86-64 and AmigaOS 4 (2026-11-27, see "AROS x86-64 and AmigaOS 4" further down), then per-opener data on
 sdl and AROS i386 (2026-11-27, see "Per-opener data on sdl, and AROS i386"). MorphOS is not done (ES0134 for a library build for
-MorphOS, and for sdl, which has no shared libraries; no invalid output): there is no MorphOS system or emulator here to run one on, and
+MorphOS, and for sdl, which has no shared libraries; no invalid output): when this was written there was no MorphOS system or
+emulator here to run one on (a MorphOS VM runs programs since #182, see "MorphOS runner"; the library is its next step), and
 the issue's plan named m68k, AROS and AmigaOS 4 only.
 
 - **Exported functions:** public static methods marked `[LibraryFunction]` (new attribute), plain values only (integers up to 32 bits,
@@ -2221,18 +2286,18 @@ Screenshot: [images/phase4-cards-a1200.png](images/phase4-cards-a1200.png) (Kick
 
 Open work as of 2026-11-14 (the GitHub issues are the live list; the v1 tracker is #6 and the v2 epic is #5):
 
-- **Real hardware (#7):** nothing has run on a real Amiga yet. The hardware test pack (`tools/hwpack`) is ready and refreshed for the current samples (the THEA1200 is due on 15 December 2026); reports from an original A1200, an accelerated A1200 or an FPGA machine are the most valuable thing anyone can add. PowerPC real hardware and MorphOS runs are also not done (MorphOS only builds; QEMU `pegasos2` could boot it, not tried).
+- **Real hardware (#7):** nothing has run on a real Amiga yet. The hardware test pack (`tools/hwpack`) is ready and refreshed for the current samples (the THEA1200 is due on 15 December 2026); reports from an original A1200, an accelerated A1200 or an FPGA machine are the most valuable thing anyone can add. PowerPC real hardware is also not done; MorphOS runs in a QEMU `pegasos2` VM since #182 (see "MorphOS runner").
 - **Debugging (#14, done for v1):** the host build can be stepped through under .NET (VS Code). On the Amiga: serial `Trace`, `Trace.Where` and `esharp addr` (any m68k hunk layout, AROS, os4; #128), and the FS-UAE debugger as a manual recipe (docs/DEBUGGING.md). Source stepping on the Amiga is not planned (it would need a UAE fork). Open: a crash address from real hardware (with #7) and small `esharp addr` follow-ups (#129).
 - **Windows (#11):** CI now runs a `windows` job (windows-latest, PR head): `dotnet test` (439 passed, 2 skipped, 0 failed; the runner has a MinGW gcc, so the generated-C tests run there and only the Docker/VM/SDK-dependent tests skip), emit-only builds of `samples/hello` and `samples/cards`, `esharp test samples/linq`, a clean `git status` afterwards, and a package round trip against the PR's own packages (`dotnet pack`, install the tool from the folder into a tool path, a nuget.config with the local feed, version and PackageReference checked, NU1603 fails the step, `esharp new`, `dotnet run`, `esharp test`, `esharp build --emit-only`). A `.gitattributes` keeps the working tree LF (the runner has `core.autocrlf=true`), and the native test output is read CRLF-tolerant. Still needs a person on a real Windows machine: Docker Desktop with `--docker` builds, FS-UAE for Windows, VS Code, and Windows with a different (or no) C compiler. `tools/aros-hosted` is Linux-only. macOS was checked, see "VS Code support".
 - **Bindings (#19, #40):** GadTools wrappers (v1), the BOOPSI core with hooks (#40 part 1, see "BOOPSI core and hooks") and the MUI wrappers on it (#40 part 2, see "MUI wrappers") are done. MUI custom classes (#93, see "MUI custom classes") are done too. Open: ReAction (last, if at all).
 - **Display design (not implemented):** [design/DISPLAY.md](design/DISPLAY.md) proposes logical coordinates with an integer scale, mode choice that follows the Workbench's monitor family (MODE option, asl screen-mode requester), 256 colours with a shared palette, a gradient pen (copper on AGA), window mode on the Workbench and multi-scale art. Nothing in it is built or verified yet; it waits for the maintainer's approval.
-- **v2:** AROS i386 (#4: toolchain, target and hosted runs done, see "AROS i386"; the MUI crashes on hosted i386 were an AROS bug, worked around (#105); open: native pc-i386), E# library source packages on NuGet (#31: parts 1 to 4 done, see "E# library packages, part 1", "part 2: assets in packages", "part 3: C files and headers in packages" and "part 4: classes derived from package classes"; the `AmigaESharp.*` id prefix is reserved on nuget.org for the maintainer's account since 2026-11-24, so #31 is done; the library project template `esharp new --library` is done, see "Library project template"; the later pieces from its proposal are in #154: precompiled per-target binaries are done, see "Precompiled per-target libraries in E# packages"; the `.library` for m68k, AROS x86-64 and i386, and AmigaOS 4 is done, with per-opener data on sdl, see "Amiga shared libraries from E#"; a MorphOS library is not done (ES0134), as there is nothing here to run it on), user classes deriving from platform classes (#42: done for `GtWindow`, see "Classes derived from platform classes"). Capturing lambdas stored in fields and events (#41): done (PR #83), see "Heap closures and events".
+- **v2:** AROS i386 (#4: toolchain, target and hosted runs done, see "AROS i386"; the MUI crashes on hosted i386 were an AROS bug, worked around (#105); open: native pc-i386), E# library source packages on NuGet (#31: parts 1 to 4 done, see "E# library packages, part 1", "part 2: assets in packages", "part 3: C files and headers in packages" and "part 4: classes derived from package classes"; the `AmigaESharp.*` id prefix is reserved on nuget.org for the maintainer's account since 2026-11-24, so #31 is done; the library project template `esharp new --library` is done, see "Library project template"; the later pieces from its proposal are in #154: precompiled per-target binaries are done, see "Precompiled per-target libraries in E# packages"; the `.library` for m68k, AROS x86-64 and i386, and AmigaOS 4 is done, with per-opener data on sdl, see "Amiga shared libraries from E#"; a MorphOS library is not done (ES0134); with the MorphOS VM runner of #182 it is the next step), user classes deriving from platform classes (#42: done for `GtWindow`, see "Classes derived from platform classes"). Capturing lambdas stored in fields and events (#41): done (PR #83), see "Heap closures and events".
 - **Local toolchains (#122):** part 1 done (configuration, `esharp doctor`, VS Code tasks, a local m68k build in CI; see
   "Local toolchains, part 1"). Open: macOS and Windows by hand, and whether os4, morphos and AROS get a local route
   ([design/TOOLCHAINS.md](design/TOOLCHAINS.md) has the options; the maintainer picks).
-- Smaller follow-ups: an `esharp test` runner for morphos (aros, aros-i386 and the return code are done, issue #118); OS4 sound on real hardware; the chip budget report only covers constant sizes ([MEMORY.md](MEMORY.md)).
+- Smaller follow-ups: the MorphOS pixel read-back failures (issue #189) and a MorphOS `.library` (#182); OS4 sound on real hardware; the chip budget report only covers constant sizes ([MEMORY.md](MEMORY.md)).
 
-Done and no longer "next": the emulator side of the phase 1 gate (AROS replacement and Kickstart 3.1; 2.04 was also run, historically), the NuGet packages (on nuget.org since 0.1.1), the card demo and rummy, os4 runs in the VM, the `sdl` target, hosted AROS runs, double buffering.
+Done and no longer "next": the emulator side of the phase 1 gate (AROS replacement and Kickstart 3.1; 2.04 was also run, historically), the NuGet packages (on nuget.org since 0.1.1), the card demo and rummy, os4 runs in the VM, morphos runs in its VM (#182), the `sdl` target, hosted AROS runs, double buffering.
 
 ## AmigaOS 4.1 VM runs (wave 7: `esharp run/test --target os4`)
 

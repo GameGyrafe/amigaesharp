@@ -59,6 +59,20 @@ internal sealed partial class CEmitter
         _diagnostics = diagnostics;
     }
 
+    /// <summary>
+    /// True when the sources were parsed for MorphOS (the MORPHOS symbol). Its gcc 15 turns a pointer argument of another pointer type
+    /// into an error (-Wincompatible-pointer-types) where the proto macros assign it to the typed parameter, so library calls pass
+    /// their pointer arguments through void * there (<see cref="LibraryArgument"/>).
+    /// </summary>
+    private bool MorphOs => _morphOs ??= _compilation.SyntaxTrees.FirstOrDefault()?.Options is CSharpParseOptions po && po.PreprocessorSymbolNames.Contains("MORPHOS");
+    private bool? _morphOs;
+
+    /// <summary>One argument of an [AmigaLib] call: on MorphOS a pointer argument goes through void * (see <see cref="MorphOs"/>);
+    /// NULL is left as it is (it needs no cast).</summary>
+    private string LibraryArgument(IMethodSymbol m, int index, string text) =>
+        MorphOs && text != "NULL" && index < m.Parameters.Length && m.Parameters[index] is { RefKind: RefKind.None, Type: IPointerTypeSymbol }
+            ? $"((void *)({text}))" : text;
+
     // ------------------------------------------------------------------ entry point lookup
 
     public static IEnumerable<IMethodSymbol> FindEntryPoints(CSharpCompilation compilation, HashSet<SyntaxTree> user)
@@ -814,6 +828,11 @@ internal sealed partial class CEmitter
         {
             // exec's raw serial output: RawIOInit (LVO -504) and RawPutChar (LVO -516) are in no header of the m68k NDK, so call the vectors.
             result.AppendLine("#if defined(__AROS__)");
+            result.AppendLine("#include <proto/exec.h>");
+            result.AppendLine("static inline void es_rawioinit(void) { }");
+            result.AppendLine("static inline void es_rawputchar(int32_t c) { RawPutChar((UBYTE)c); }");
+            result.AppendLine("#elif defined(__MORPHOS__)");
+            result.AppendLine("/* MorphOS: exec's RawPutChar goes to the kernel debug output, which the kernel sends to the serial port (tools/morphosvm). */");
             result.AppendLine("#include <proto/exec.h>");
             result.AppendLine("static inline void es_rawioinit(void) { }");
             result.AppendLine("static inline void es_rawputchar(int32_t c) { RawPutChar((UBYTE)c); }");
@@ -4248,7 +4267,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
         if (lib != null && lib.ConstructorArguments[0].Value is not "muimaster")
             _headers.Add(lib.ConstructorArguments[0].Value is "alib" ? "clib/alib_protos.h" : $"proto/{lib.ConstructorArguments[0].Value}.h");
 
-        var argList = ByPosition(inv.ArgumentList.Arguments, m).Select(a => Argument(a, m));
+        var argList = ByPosition(inv.ArgumentList.Arguments, m).Select((a, i) => lib != null ? LibraryArgument(m, i, Argument(a, m)) : Argument(a, m));
         if (receiver != null)
             return InstanceCall(m, receiver, argList, (inv.Expression as MemberAccessExpressionSyntax)?.Expression is BaseExpressionSyntax);
         return $"{FuncName(m)}({string.Join(", ", argList)})";

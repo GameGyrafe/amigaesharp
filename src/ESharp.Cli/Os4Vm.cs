@@ -196,14 +196,14 @@ public static class Os4Vm
         File.WriteAllText(Path.Combine(cd, "autorun"), Autorun(name, nonce, programArgs));
         File.WriteAllText(Path.Combine(cd, "esrun"), EsRun(name, nonce, programArgs, libraries.Count > 0));
         var image = docker ?? Program.DefaultImage(ESharp.Compiler.Targets.Os4);
-        if (!BuildEstype(runDir, cd, docker, localCc)) return Fail("could not build the estype helper (needs ppc-amigaos-gcc, --toolchain or --docker)");
+        if (!BuildEstype(runDir, cd, docker, localCc, "estype.c", "ppc-amigaos-gcc", new[] { "-O2" }, ESharp.Compiler.Targets.Os4)) return Fail("could not build the estype helper (needs ppc-amigaos-gcc, --toolchain or --docker)");
         var iso = Path.Combine(runDir, "estest.iso");
         if (!MakeIso(runDir, cd, iso, image)) return Fail("could not make the CD image (needs genisoimage, or docker with " + image + ")");
 
         // One VM at a time: a lock for esharp runs, and a check for a VM someone started by hand.
-        using var lockFile = WaitForLock(timeout);
+        using var lockFile = WaitForLock(LockPath, timeout, "os4");
         if (lockFile == null) return Fail("another esharp os4 run is still using the VM");
-        ReapStale(PidFile);   // a qemu left by an esharp that was killed without cleaning up (it records its pid below)
+        ReapStale(PidFile, "esharp-os4-");   // a qemu left by an esharp that was killed without cleaning up (it records its pid below)
         var busy = RunningVms(vm);
         if (busy.Count > 0) return Fail($"the VM is running already (qemu pid {string.Join(", ", busy)}); stop it first (one VM at a time)");
 
@@ -229,7 +229,7 @@ public static class Os4Vm
             qemu = Process.Start(psi)!;
             // Whatever stops esharp from here on (SIGTERM/SIGHUP/SIGINT from a gate timeout or kill, a normal exit), the QEMU
             // this run started and its work dir go with it. The pid file lets the next run reap one that still got orphaned.
-            cleanup = new Cleanup(qemu, monitor, work);
+            cleanup = new Cleanup(qemu, () => MonitorCommand(monitor, "quit"), work);
             try { File.WriteAllText(PidFile, $"{qemu.Id}\n{work}\n"); } catch (IOException) { }
             var c = cleanup;
             foreach (var sig in new[] { PosixSignal.SIGTERM, PosixSignal.SIGHUP, PosixSignal.SIGINT })
@@ -303,12 +303,14 @@ public static class Os4Vm
     /// Stops the QEMU that one run started (only that pid) and removes its work dir. Safe to call from a signal handler, the
     /// exit handler and the finally block: the first call does the work, later ones return.
     /// </summary>
-    private sealed class Cleanup
+    internal sealed class Cleanup
     {
         private readonly Process qemu;
-        private readonly string monitor, work;
+        private readonly Action quit;
+        private readonly string work;
         private int done;
-        public Cleanup(Process qemu, string monitor, string work) { this.qemu = qemu; this.monitor = monitor; this.work = work; }
+        /// <param name="quit">asks QEMU to quit (the monitor's or QMP's quit); a SocketException or IOException from it is ignored</param>
+        public Cleanup(Process qemu, Action quit, string work) { this.qemu = qemu; this.quit = quit; this.work = work; }
 
         public void Run(TimeSpan grace)
         {
@@ -317,7 +319,7 @@ public static class Os4Vm
             {
                 if (!qemu.HasExited)
                 {
-                    try { MonitorCommand(monitor, "quit"); } catch (Exception e) when (e is SocketException or IOException) { }
+                    try { quit(); } catch (Exception e) when (e is SocketException or IOException) { }
                     if (!qemu.WaitForExit((int)grace.TotalMilliseconds)) { qemu.Kill(); qemu.WaitForExit(); }
                 }
             }
@@ -331,14 +333,14 @@ public static class Os4Vm
     /// qemu-system-ppc using that work dir (so a reused pid is never touched), a previous esharp was killed without cleaning
     /// up: kill that one process and remove the work dir. Returns true when something was reaped.
     /// </summary>
-    public static bool ReapStale(string pidFile)
+    public static bool ReapStale(string pidFile, string workPrefix = "esharp-os4-")
     {
         try
         {
             if (!File.Exists(pidFile)) return false;
             var lines = File.ReadAllLines(pidFile);
             var reaped = false;
-            if (lines.Length >= 2 && int.TryParse(lines[0], out var pid) && lines[1].Contains("esharp-os4-"))
+            if (lines.Length >= 2 && int.TryParse(lines[0], out var pid) && lines[1].Contains(workPrefix))
             {
                 try
                 {
@@ -360,15 +362,17 @@ public static class Os4Vm
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    private static (int, string) Fail(string message, string output = "")
+    internal static (int, string) Fail(string message, string output = "")
     {
         Console.Error.WriteLine($"esharp: {message}");
         return (1, output);
     }
 
-    private static FileStream? WaitForLock(TimeSpan timeout)
+    private static string LockPath => Path.Combine(Directory.Exists("/tmp") ? "/tmp" : Path.GetTempPath(), "esharp-os4vm.lock");
+
+    /// <summary>The lock file one VM's runs share (a flock: the helper scripts take the same lock), or null at the timeout.</summary>
+    internal static FileStream? WaitForLock(string path, TimeSpan timeout, string target)
     {
-        var path = Path.Combine(Directory.Exists("/tmp") ? "/tmp" : Path.GetTempPath(), "esharp-os4vm.lock");
         var deadline = DateTime.UtcNow + timeout;
         var said = false;
         while (true)
@@ -377,16 +381,16 @@ public static class Os4Vm
             catch (IOException)
             {
                 if (DateTime.UtcNow > deadline) return null;
-                if (!said) { Console.Error.WriteLine("esharp: waiting for another os4 run to finish..."); said = true; }
+                if (!said) { Console.Error.WriteLine($"esharp: waiting for another {target} run to finish..."); said = true; }
                 Thread.Sleep(2000);
             }
         }
     }
 
-    /// <summary>estype for the CD: compiled once per output directory from the source embedded in esharp.</summary>
-    private static bool BuildEstype(string runDir, string cd, string? docker, string? localCc)
+    /// <summary>estype for the CD: compiled once per output directory from the source embedded in esharp (resource name).</summary>
+    internal static bool BuildEstype(string runDir, string cd, string? docker, string? localCc, string resource, string compiler, string[] flags, ESharp.Compiler.TargetInfo target)
     {
-        using var s = typeof(Os4Vm).Assembly.GetManifestResourceStream("estype.c");
+        using var s = typeof(Os4Vm).Assembly.GetManifestResourceStream(resource);
         if (s == null) return false;
         using (var f = File.Create(Path.Combine(runDir, "estype.c"))) s.CopyTo(f);
         var outDir = Path.GetDirectoryName(runDir)!;
@@ -396,18 +400,18 @@ public static class Os4Vm
         {
             File.Copy(Path.Combine(runDir, "estype.c"), cachedSrc, overwrite: true);
             // Without --docker, the same compiler as the program (a --toolchain folder or PATH).
-            var local = docker == null ? localCc ?? FindOnPath("ppc-amigaos-gcc") : null;
+            var local = docker == null ? localCc ?? FindOnPath(compiler) : null;
             int rc = local != null
-                ? RunTool(local, "-O2", "-o", cached, cachedSrc)
-                : RunTool("docker", "run", "--rm", "--user", UserSpec(), "-v", $"{outDir}:/work", "-w", "/work",
-                    docker ?? Program.DefaultImage(ESharp.Compiler.Targets.Os4), "ppc-amigaos-gcc", "-O2", "-o", "estype", "estype.c");
+                ? RunTool(local, flags.Concat(new[] { "-o", cached, cachedSrc }).ToArray())
+                : RunTool("docker", new[] { "run", "--rm", "--user", UserSpec(), "-v", $"{outDir}:/work", "-w", "/work",
+                    docker ?? Program.DefaultImage(target), compiler }.Concat(flags).Concat(new[] { "-o", "estype", "estype.c" }).ToArray());
             if (rc != 0 || !File.Exists(cached)) { try { File.Delete(cachedSrc); } catch (IOException) { } return false; }
         }
         File.Copy(cached, Path.Combine(cd, "estype"));
         return true;
     }
 
-    private static bool MakeIso(string runDir, string cd, string iso, string image)
+    internal static bool MakeIso(string runDir, string cd, string iso, string image)
     {
         // Rock Ridge permissions become the Amiga protection bits: rwx for everyone, so the files are executable in OS4.
         foreach (var f in Directory.GetFiles(cd))
@@ -426,7 +430,7 @@ public static class Os4Vm
     /// <summary>docker --user for files the container writes into our directories (owned by us, not root).</summary>
     internal static string UserSpec() => $"{getuid()}:{getgid()}";
 
-    private static int RunTool(string file, params string[] args)
+    internal static int RunTool(string file, params string[] args)
     {
         var psi = new ProcessStartInfo(file) { UseShellExecute = false };
         foreach (var a in args) psi.ArgumentList.Add(a);
@@ -439,11 +443,11 @@ public static class Os4Vm
         catch (System.ComponentModel.Win32Exception) { return -1; }
     }
 
-    private static string? FindOnPath(string tool) =>
+    internal static string? FindOnPath(string tool) =>
         (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
             .Select(d => Path.Combine(d, tool)).FirstOrDefault(File.Exists);
 
-    private static string ReadShared(string path)
+    internal static string ReadShared(string path)
     {
         try
         {
