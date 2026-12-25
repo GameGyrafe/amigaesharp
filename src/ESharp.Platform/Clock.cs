@@ -5,7 +5,11 @@ namespace ESharp.Platform;
 /// timer.device functions (they are called through the device base, like a library). The device is in ROM;
 /// <see cref="Clock"/> opens it and sets the base. Vectors from the classic fd file, checked against AROS.
 /// </summary>
+#if MORPHOS
+[LibraryBase("timer", "TimerBase", "struct Library")]   // MorphOS's proto/timer.h declares TimerBase as a struct Library *
+#else
 [LibraryBase("timer", "TimerBase", "struct Device")]
+#endif
 public static unsafe class TimerDevice
 {
     /// <summary>Emitter intrinsic: sets the device base that the calls below use (io_Device of an open timer request, or null afterwards).</summary>

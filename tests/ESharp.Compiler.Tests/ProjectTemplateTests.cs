@@ -128,6 +128,8 @@ public class ProjectTemplateTests : IDisposable
             Assert.True(File.Exists(Path.Combine(host!, a)), a);
         Assert.True(File.Exists(Path.Combine(AppContext.BaseDirectory, "os4vm", "os4vm.py")));
         Assert.True(File.Exists(Path.Combine(AppContext.BaseDirectory, "os4vm", "estype.c")));
+        Assert.True(File.Exists(Path.Combine(AppContext.BaseDirectory, "morphosvm", "morphosvm.py")));
+        Assert.True(File.Exists(Path.Combine(AppContext.BaseDirectory, "morphosvm", "estype.c")));
     }
 
     [Fact]

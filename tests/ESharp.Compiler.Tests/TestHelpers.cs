@@ -99,7 +99,7 @@ public static class P
         return RunWithHostGccFlags(c, PackageNatives.CFlags, files.ToDictionary(n => n.Path, n => n.Text), programArgs, files.Where(n => n.Compile).Select(n => n.Path).ToList());
     }
 
-    private static (int exitCode, string output) RunWithHostGccFlags(string c, string flags, System.Collections.Generic.IReadOnlyDictionary<string, string>? extraHeaders, string[]? programArgs = null,
+    internal static (int exitCode, string output) RunWithHostGccFlags(string c, string flags, System.Collections.Generic.IReadOnlyDictionary<string, string>? extraHeaders, string[]? programArgs = null,
         IReadOnlyList<string>? extraSources = null)
     {
         var dir = Path.Combine(Path.GetTempPath(), "esharp-test-" + Guid.NewGuid().ToString("N"));

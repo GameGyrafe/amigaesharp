@@ -125,6 +125,8 @@ public static class Doctor
         var vm = Os4Vm.FindVm(p.Env("ESHARP_OS4_VM"), out var vmError);
         var qemu = Toolchain.FindOnPath("qemu-system-ppc", p.Env, p.Os);
         lines.Add("  OS4 VM (os4 run/test): " + (vm == null ? vmError : "ESHARP_OS4_VM set up") + "; qemu-system-ppc " + (qemu != null ? "found" : "not found"));
+        var mosVm = MorphOsVm.FindVm(p.Env("ESHARP_MORPHOS_VM"), out var mosError);
+        lines.Add("  MorphOS VM (morphos run/test): " + (mosVm == null ? mosError : "ESHARP_MORPHOS_VM set up") + "; qemu-system-ppc " + (qemu != null ? "found" : "not found"));
         foreach (var img in new[] { ArosHosted.ImageX86_64, ArosHosted.ImageI386 })
             lines.Add($"  Hosted AROS ({(img == ArosHosted.ImageI386 ? "aros-i386" : "aros")} test): " + (!dockerOk ? $"{img} (no Docker)"
                 : Image(img) ? $"{img} present" : $"{img} not present (docker build {(img == ArosHosted.ImageI386 ? "--build-arg AROS_ARCH=i386 " : "")}-t {img} docker/aros-hosted, in the E# repository)"));
