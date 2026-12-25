@@ -112,7 +112,8 @@ int[] arr = { -1, -2 }; int k = 0; arr[k++] >>>= 1; Check(arr[0] == int.MaxValue
         var (output, _) = RunBoth(ShiftMembers, vars.ToString() + consts + compound);
         // The variable and the constant forms print the same lines: the second half of the lines of the first two blocks match.
         var lines = output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(l => !l.StartsWith("ok ") && !l.Contains(" <<= ") && !l.Contains(" >>= ") && !l.Contains(" >>>= ")).ToList();
-        Assert.Equal(lines.Count / 2, lines.Count(l => l.Length > 0) / 2);
+        Assert.NotEmpty(lines);
+        Assert.Equal(0, lines.Count % 2);
         Assert.Equal(lines.Take(lines.Count / 2), lines.Skip(lines.Count / 2));
         // A few values worked out by hand (C#: the count is masked, then the shift).
         Assert.Contains("n=32 i -123456789 -123456789", output);   // by 32 is by 0
@@ -247,5 +248,53 @@ static int Clobber(int d) { if (d == 0) return 0; int x = Clobber(d - 1); string
 Set(Name(), Count()); int z = Clobber(5); Check(z == 1 && stored == ""literal-name"", ""a literal kept by the callee"");
 ";
         RunBoth(KeepMembers, body);
+    }
+
+    // ------------------------------------------------------------------ issue #186: holes that format 8 or more strings
+
+    private const string HoleMembers = @"
+static string Fmt(int k) { return $""ret{k}""; }
+static string Burn(int n) { string last = """"; for (int i = 0; i < n; i++) last = $""b{i}-{n}""; return last; }
+static int Count(int n) { string last = """"; for (int i = 0; i < n; i++) last = $""c{i}""; return last.Length > 0 ? n : 0; }
+static int log;
+static int T(int k) { log = log * 10 + k; return k; }
+static void Line(string s) { Dos.PutStr(s); Dos.PutStr(""\n""); }
+";
+
+    [Fact]
+    public void An_interpolation_whose_hole_formats_eight_or_more_strings_keeps_its_text()
+    {
+        const string body = @"
+string a = $""{Fmt(7)}-{Count(9)}""; Line(a); Check(a == ""ret7-9"", ""text, then a hole that formats 9"");
+string b = $""{Fmt(7)}-{Burn(9)}-{Fmt(8)}""; Line(b); Check(b == ""ret7-b8-9-ret8"", ""three holes, the middle one formats 9"");
+for (int n = 7; n <= 16; n++) { string c = $""<{Fmt(n)}|{Burn(n)}|{Count(n)}>""; Line(c); Check(c == ""<ret"" + n + ""|b"" + (n - 1) + ""-"" + n + ""|"" + n + "">"", ""formats "" + n); }
+string d = $""{Count(16)}{Fmt(1)}{Count(8)}{Fmt(2)}""; Line(d); Check(d == ""16ret18ret2"", ""16 formats, then 8, between holes"");
+string e = $""{$""{Fmt(1)}{Count(9)}""}x{$""{Burn(16)}{Fmt(3)}""}""; Line(e); Check(e == ""ret19xb15-16ret3"", ""nested interpolations with holes that format"");
+string f = $""{Fmt(7),8}|{Count(9),-4}|{Burn(9),6}|""; Line(f); Check(f == ""    ret7|9   |  b8-9|"", ""alignment and padding"");
+log = 0; string g = $""{T(1)}{Fmt(4)}{T(2)}{Count(9)}{T(3)}""; Line(g); Check(g == ""1ret429"" + ""3"" && log == 123, ""order of the holes"");
+";
+        var (_, c) = RunBoth(HoleMembers, body);
+        Assert.Contains("es_in_ring", c);
+    }
+
+    [Fact]
+    public void A_concatenation_with_a_piece_that_formats_eight_or_more_strings_keeps_its_text()
+    {
+        const string body = @"
+string a = Fmt(7) + Burn(9); Line(a); Check(a == ""ret7b8-9"", ""a returned string, then a piece that formats 9"");
+string b = Fmt(7) + ""-"" + Burn(9) + Fmt(8) + Count(16); Line(b); Check(b == ""ret7-b8-9ret816"", ""a chain"");
+int n = 9; string c = ""x"" + Fmt(1) + n + Burn(9); Line(c); Check(c == ""xret19b8-9"", ""text, a returned string, an int, then 9 formats"");
+string d = Fmt(1) + (Fmt(2) + Burn(16)); Line(d); Check(d == ""ret1ret2b15-16"", ""a nested sum"");
+string e = """"; e += Fmt(5) + Burn(9); Line(e); Check(e == ""ret5b8-9"", ""+= with a piece that formats"");
+";
+        RunBoth(HoleMembers, body);
+    }
+
+    [Fact]
+    public void Nine_interpolations_in_the_holes_of_one_interpolation_do_not_overwrite_its_buffer()
+    {
+        var holes = string.Concat(Enumerable.Range(1, 9).Select(i => "{$\"[{n + " + i + "}]\"}"));
+        var body = "int n = 10; string a = $\"" + holes + "\"; Line(a); Check(a == \"[11][12][13][14][15][16][17][18][19]\", \"nine nested interpolations\");\n";
+        RunBoth(HoleMembers, body);
     }
 }

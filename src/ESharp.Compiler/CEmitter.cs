@@ -633,7 +633,7 @@ internal sealed partial class CEmitter
                 "    for (int i = 0; i < len; i++) r[i + 1] = t[len - 1 - i];",
                 "    return es_put_pad(b, n, r, len + 1, width);",
                 "}",
-            }) result.AppendLine(line);
+            }) if (line.Length > 0) result.AppendLine(line);
         }
         if (_usesClosures) _usesAlloc = true;
         if (_usesAlloc)
@@ -3758,7 +3758,39 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
         var id = _objectTemps++;
         var buf = $"ES_f{id}";
         var len = $"ES_n{id}";
-        var sb = new StringBuilder($"({{ char *{buf} = es_fmt_begin(); int {len} = 0; ");
+        var sb = new StringBuilder();
+        var pre = new StringBuilder();
+        // Issue #186: the output buffer is one of the eight ring buffers, so a hole that formats strings can wrap the ring onto it, and
+        // a later hole can overwrite the text an earlier hole returned from the ring. Where a hole runs code, or the holes format eight
+        // or more strings between them, the holes are evaluated first (in order, string text copied out of the ring when a later hole
+        // can format) and the buffer is taken after the last one, so nothing runs while it is being filled.
+        var holeNames = new Dictionary<int, string>();
+        var formatsIn = parts.Select(p => p.Hole == null || given != null && given.ContainsKey(p.Hole) ? 0 : CountFormatted(p.Hole) + (CallsFormatting(p.Hole) ? 8 : 0)).ToList();
+        if (formatsIn.Sum() >= 8)
+            for (var i = 0; i < parts.Count; i++)
+            {
+                var hole = parts[i].Hole;
+                if (hole == null || Model(hole).GetConstantValue(hole).HasValue || parts[i].Align is { } al && !Model(al).GetConstantValue(al).HasValue) continue;
+                var hType = Model(hole).GetTypeInfo(hole).Type;
+                var hValue = given != null && given.TryGetValue(hole, out var g) ? g : Expr(hole, top: true);
+                var hn = $"ES_h{id}_{i}";
+                if (hType?.SpecialType == SpecialType.System_String)
+                {
+                    pre.Append($"const char *{hn} = {hValue}; ");
+                    var laterFormats = false;
+                    for (var j = i + 1; j < parts.Count; j++)
+                        if (formatsIn[j] > 0) laterFormats = true;
+                    if (laterFormats)
+                    {
+                        _usesStrCopy = true;
+                        pre.Append($"char {hn}_b[128]; if (es_in_ring({hn})) {hn} = es_copy_to({hn}_b, {hn}); ");
+                    }
+                }
+                else if (hType is { SpecialType: SpecialType.System_Boolean or SpecialType.System_Char or SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64 or SpecialType.System_IntPtr or SpecialType.System_UIntPtr } or INamedTypeSymbol { TypeKind: TypeKind.Enum })
+                    pre.Append($"{CType(hType, hole)} {hn} = {hValue}; ");
+                else continue;
+                holeNames[i] = hn;
+            }
         for (var i = 0; i < parts.Count; i++)
         {
             var (hole, align, text) = parts[i];
@@ -3784,7 +3816,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
                 else Unsupported(hole, $"format '{format}' (only D<n> and X<n> for integers)");
             }
             var type = Model(hole).GetTypeInfo(hole).Type;
-            var value = given != null && given.TryGetValue(hole, out var givenText) ? givenText : Expr(hole, top: true);
+            var value = holeNames.TryGetValue(i, out var held) ? held : given != null && given.TryGetValue(hole, out var givenText) ? givenText : Expr(hole, top: true);
             switch (type?.SpecialType)
             {
                 case SpecialType.System_String:
@@ -3833,7 +3865,75 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
             }
         }
         sb.Append($"{buf}[{len}] = 0; {buf}; }})");
-        return sb.ToString();
+        return $"({{ {pre}char *{buf} = es_fmt_begin(); int {len} = 0; {sb}";
+    }
+
+    /// <summary>Whether evaluating <paramref name="e"/> can run a method that formats strings (it might format any number of them).</summary>
+    private bool CallsFormatting(ExpressionSyntax e)
+    {
+        foreach (var x in e.DescendantNodesAndSelf())
+        {
+            var sym = x is ExpressionSyntax xe ? Model(xe).GetSymbolInfo(xe).Symbol : null;
+            switch (sym)
+            {
+                case IMethodSymbol m when !IsSubstring(m) && MethodFormats(m): return true;
+                case IPropertySymbol { IsIndexer: false } pr when !IsAutoProperty(pr) && (pr.GetMethod == null || MethodFormats(pr.GetMethod)): return true;
+                case IPropertySymbol { IsIndexer: true }: return true;
+            }
+            if (x is ExpressionSyntax ce && Model(ce).GetConversion(ce).IsUserDefined) return true;
+        }
+        return false;
+    }
+
+    /// <summary>s.Substring(...): one ring buffer, counted with the strings a hole formats itself.</summary>
+    private static bool IsSubstring(IMethodSymbol m) => m.Name == "Substring" && m.ContainingType?.SpecialType == SpecialType.System_String;
+
+    private readonly Dictionary<IMethodSymbol, bool> _formats = new(SymbolEqualityComparer.Default);
+
+    /// <summary>Whether a method can format strings: it, or a method it calls, has an interpolation, a concatenation or a Substring; a call that
+    /// cannot be resolved to one body (virtual, interface, delegate) is assumed to. A method with no body (an extern or library vector) does not.</summary>
+    private bool MethodFormats(IMethodSymbol m)
+    {
+        m = m.OriginalDefinition;
+        if (_formats.TryGetValue(m, out var known)) return known;
+        _formats[m] = false;   // while it is being looked at (a recursion adds nothing)
+        bool result;
+        if (m.MethodKind == MethodKind.DelegateInvoke || m.IsVirtual || m.IsAbstract || m.IsOverride || m.ContainingType?.TypeKind == TypeKind.Interface) result = true;
+        else if (m.DeclaringSyntaxReferences.Length == 0) result = m.ContainingType?.SpecialType == SpecialType.System_String && m.Name == "Substring";
+        else
+        {
+            result = false;
+            foreach (var r in m.DeclaringSyntaxReferences)
+            {
+                var body = (r.GetSyntax() as BaseMethodDeclarationSyntax) is { } bm ? (SyntaxNode?)bm.Body ?? bm.ExpressionBody
+                    : r.GetSyntax() is AccessorDeclarationSyntax ac ? (SyntaxNode?)ac.Body ?? ac.ExpressionBody
+                    : r.GetSyntax() is LocalFunctionStatementSyntax lf ? (SyntaxNode?)lf.Body ?? lf.ExpressionBody : null;
+                if (body == null) continue;
+                var model = Model(body);
+                foreach (var x in body.DescendantNodesAndSelf())
+                {
+                    if (x is InterpolatedStringExpressionSyntax || x is BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AddExpression } be && model.GetTypeInfo(be).Type?.SpecialType == SpecialType.System_String) { result = true; break; }
+                    var sym = x is ExpressionSyntax xe ? model.GetSymbolInfo(xe).Symbol : null;
+                    if (sym is IMethodSymbol cm && MethodFormats(cm) || sym is IPropertySymbol pr && !IsAutoProperty(pr) && (pr.GetMethod == null || MethodFormats(pr.GetMethod))) { result = true; break; }
+                }
+                if (result) break;
+            }
+        }
+        _formats[m] = result;
+        return result;
+    }
+
+    /// <summary>How many strings evaluating <paramref name="e"/> formats by itself: its interpolated strings and concatenations that are not constants, and its Substring calls.</summary>
+    private int CountFormatted(ExpressionSyntax e)
+    {
+        var n = 0;
+        foreach (var x in e.DescendantNodesAndSelf())
+            if (x is InterpolatedStringExpressionSyntax or BinaryExpressionSyntax { RawKind: (int)SyntaxKind.AddExpression } && x is ExpressionSyntax xe
+                && Model(xe).GetTypeInfo(xe).Type?.SpecialType == SpecialType.System_String && !Model(xe).GetConstantValue(xe).HasValue)
+                n++;
+            else if (x is InvocationExpressionSyntax inv && Model(inv).GetSymbolInfo(inv).Symbol is IMethodSymbol im && IsSubstring(im))
+                n++;
+        return n;
     }
 
     /// <summary>A function from an enum value to the name of its member (null for a value that is none of them).</summary>
