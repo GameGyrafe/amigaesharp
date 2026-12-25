@@ -573,7 +573,14 @@ into one of the eight static string buffers like any concatenation (valid until 
 that appends keeps its text only while it runs). A string that a call returns and that has to wait in a temporary while a later
 argument or operand runs code (`Take(Name(), Count())`) is saved when it is text in one of the eight buffers (at most 128
 bytes) and put back into a fresh buffer just before the call, so code that formats eight strings cannot overwrite it; a literal or
-other stable string is passed on as it is, so a callee that keeps it keeps a valid pointer.
+other stable string is passed on as it is, so a callee that keeps it keeps a valid pointer. Each string put back takes one more of the
+eight buffers, so text you hold from an earlier format stays valid one format fewer for every such call.
+
+**Holes that format strings:** an interpolated string or a concatenation whose holes format eight or more strings between them
+(a hole that calls a method that formats strings, or that has many interpolations, concatenations or `Substring` calls of its
+own) reads its holes first, in order, and takes its output buffer after the last one; text a hole returned from the buffers is
+saved before a later hole can format over it. So `$"{Fmt(7)}-{Fmt9()}"` and `Fmt(7) + Fmt9s()` give what dotnet gives, whatever
+the holes format. A string with a few formatting holes, or holes that run code that never formats, keeps its direct form.
 
 **Attributes:** `[EntryPoint]`, `[AmigaLib("dos", offset)]` (a library vector), `[ChipRam]`, `[Interrupt]` (an exec interrupt
 server; `&M` is its address for `Interrupts.AddVBlank`; m68k and AROS, `ES0099` on PowerPC and sdl), `[InlineAsm("68020 code",
