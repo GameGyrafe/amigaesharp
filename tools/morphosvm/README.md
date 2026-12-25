@@ -88,8 +88,12 @@ and esharp runs wait for each other (`/tmp/esharp-morphosvm.lock`; the helper sc
    `estype` writes each line with exec's `RawPutChar`, prefixed `ES: `, with interrupts disabled for the line so that nothing
    else lands in the middle of it. The kernel puts a time stamp in front of every line it sends (`  12.345| `); the host
    removes it, then reads the lines as on os4: only `ES: ` lines between the markers of this run are the program's. Tried on
-   the VM: 300 lines of up to 310 characters and a 3000-character line came through complete and in order (with an earlier,
-   piped version of the helper), and a program's line printed before a four-second `Delay` arrived four seconds before the next.
+   the VM: 300 lines of up to 310 characters and a 3000-character line came through complete and in order (first with an
+   earlier, piped version of the helper; again with the follower, 300 lines of 306 characters, a 4008-character line and a last
+   line without a line feed, with a `--trace` line between every two output lines), and a program's line printed before a
+   four-second `Delay` arrived four seconds before the next. A line longer than 4095 characters comes out as two lines.
+   `Trace` on MorphOS collects each line and sends it in one piece with interrupts disabled too, so the two never mix; text
+   from `Trace.Write` without a line feed waits for the next one, and is sent with a line feed of its own when the program ends.
 4. The host polls the serial file. When the program prints `SHOT`, it waits a second, sends the `--input` script and then
    takes the `--screenshot` (QMP `screendump`, saved as a PNG). At the end marker (or the `--timeout`) it quits QEMU through
    QMP; at a timeout it also saves the screen as `obj/morphos/run/timeout.png`. Lines without the prefix (Trace output,

@@ -832,10 +832,28 @@ internal sealed partial class CEmitter
             result.AppendLine("static inline void es_rawioinit(void) { }");
             result.AppendLine("static inline void es_rawputchar(int32_t c) { RawPutChar((UBYTE)c); }");
             result.AppendLine("#elif defined(__MORPHOS__)");
-            result.AppendLine("/* MorphOS: exec's RawPutChar goes to the kernel debug output, which the kernel sends to the serial port (tools/morphosvm). */");
+            // The morphos run harness's follower (tools/morphosvm/estype.c -f, another process) writes whole lines to the same port
+            // under Disable(). A Trace line sent one character at a time could get one of those lines in its middle, so the line is
+            // collected here and sent in one piece under Disable() too.
+            result.AppendLine("/* MorphOS: exec's RawPutChar goes to the kernel debug output, which the kernel sends to the serial port (tools/morphosvm).");
+            result.AppendLine("   Each line goes out in one piece with interrupts off, at its line feed, so no other debug output (the run harness's follower) lands in it. */");
             result.AppendLine("#include <proto/exec.h>");
-            result.AppendLine("static inline void es_rawioinit(void) { }");
-            result.AppendLine("static inline void es_rawputchar(int32_t c) { RawPutChar((UBYTE)c); }");
+            result.AppendLine("#include <stdlib.h>");
+            result.AppendLine("static char es_rawline[512];");
+            result.AppendLine("static int es_rawlen, es_rawready;");
+            result.AppendLine("static __attribute__((unused)) void es_rawsend(void) { int i; for (i = 0; i < es_rawlen; i++) RawPutChar((UBYTE)es_rawline[i]); es_rawlen = 0; }   /* with interrupts off */");
+            // Trace.Write text without a line feed waits for the next one (sending it at once would let another line in after it); what is
+            // left when the program ends goes out then, with a line feed of its own (else the next line on the port, the follower's, would
+            // run on after it). atexit, not a destructor: the MorphOS start-up code did not run a gcc destructor.
+            result.AppendLine("static __attribute__((unused)) void es_rawflush(void) { if (es_rawlen > 0) { Disable(); es_rawsend(); RawPutChar('\\n'); Enable(); } }");
+            result.AppendLine("static __attribute__((unused)) void es_rawioinit(void) { if (!es_rawready) { es_rawready = 1; atexit(es_rawflush); } }");
+            result.AppendLine("static __attribute__((unused)) void es_rawputchar(int32_t c)");
+            result.AppendLine("{");
+            result.AppendLine("    Disable();   /* also keeps other tasks and interrupts that trace away from the buffer */");
+            result.AppendLine("    es_rawline[es_rawlen++] = (char)c;");
+            result.AppendLine("    if (c == '\\n' || es_rawlen == (int)sizeof es_rawline) es_rawsend();");
+            result.AppendLine("    Enable();");
+            result.AppendLine("}");
             result.AppendLine("#elif defined(__mc68000__)");
             result.AppendLine("static inline void es_rawioinit(void)");
             result.AppendLine("{");

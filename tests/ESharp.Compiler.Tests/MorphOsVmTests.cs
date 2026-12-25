@@ -137,13 +137,89 @@ public class MorphOsVmTests
         Assert.DoesNotContain(lines, l => l.Contains('|'));   // the MorphOS pipe hands output over only at the end
     }
 
+    /// <summary>
+    /// A stand-in for the MorphOS calls estype uses, so the real estype.c runs on the host C compiler. The followed file grows at
+    /// each Delay as <c>es_grow</c> says; Read hands it over at most 700 bytes at a time. RawPutChar writes to standard output and
+    /// marks a character sent with interrupts on; Enable writes '|' where other debug output could come in.
+    /// </summary>
+    private const string EstypeStubs = @"#pragma once
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef long LONG;
+typedef unsigned char UBYTE;
+typedef long BPTR;
+typedef const char *CONST_STRPTR;
+typedef char *STRPTR;
+#define MODE_OLDFILE 1005
+#define SHARED_LOCK -2
+static int es_off, es_step, es_stop;
+static char es_file[20000];
+static long es_size, es_pos;
+static inline void Disable(void) { es_off++; }
+static inline void Enable(void) { if (--es_off == 0) putchar('|'); }
+static inline void RawPutChar(UBYTE c) { if (es_off != 1) fputs(""[interrupts on]"", stdout); putchar(c); }
+static inline void es_append(const char *s) { size_t n = strlen(s); memcpy(es_file + es_size, s, n); es_size += (long)n; }
+static inline void es_appendn(char c, int n) { while (n-- > 0) es_file[es_size++] = c; }
+static inline BPTR Open(CONST_STRPTR name, LONG mode) { (void)mode; return strcmp(name, ""RAM:out"") == 0 ? 1 : 0; }
+static inline LONG Close(BPTR fh) { (void)fh; return 1; }
+static inline LONG Read(BPTR fh, void *buf, LONG n)
+{
+    long k = es_size - es_pos;
+    (void)fh;
+    if (k > 700) k = 700;
+    if (k > n) k = n;
+    memcpy(buf, es_file + es_pos, (size_t)k);
+    es_pos += k;
+    return k;
+}
+static inline void Delay(LONG ticks)
+{
+    (void)ticks;
+    switch (++es_step)
+    {
+    case 1: es_append(""first\n""); break;
+    case 2: es_appendn('a', 5000); es_append(""\n""); break;
+    case 3: es_append(""par""); break;
+    case 4: es_append(""tial\n""); break;
+    case 100: fputs(""no stop file seen\n"", stdout); exit(3);
+    }
+}
+/* After the fourth Delay the program writes its last piece (no line feed) and the run script makes the stop file, both between
+   the follower's last empty Read and its look for the stop file: the follower must still read that piece. */
+static inline BPTR Lock(CONST_STRPTR name, LONG mode)
+{
+    (void)mode;
+    if (strcmp(name, ""RAM:done"") != 0) return 0;
+    if (es_step == 4 && !es_stop) { es_append(""last, no line feed""); es_stop = 1; }
+    return es_stop;
+}
+static inline void UnLock(BPTR lock) { (void)lock; }
+static inline BPTR Input(void) { return 0; }
+static inline STRPTR FGets(BPTR fh, STRPTR buf, unsigned long n) { (void)fh; (void)buf; (void)n; return NULL; }
+";
+
     [Fact]
     public void Estype_follows_a_growing_file_until_the_stop_file()
     {
         using var s = typeof(MorphOsVm).Assembly.GetManifestResourceStream("estype-morphos.c");
         var text = new StreamReader(s!).ReadToEnd();
         Assert.Contains("strcmp(argv[1], \"-f\") == 0) return follow(argv[2], argv[3], argc > 4 ? argv[4] : NULL);", text);
-        Assert.Contains("Lock((CONST_STRPTR)stop, SHARED_LOCK)", text);
+        if (!HasGcc) return;
+        const string protos = "#include <proto/exec.h>\n#include <proto/dos.h>\n";
+        Assert.Contains(protos, text.Replace("\r\n", "\n"));
+        var c = text.Replace("\r\n", "\n").Replace(protos, "#include \"estype_stubs.h\"\n");
+        var (exit, output) = RunWithHostGccFlags(c, "", new System.Collections.Generic.Dictionary<string, string> { ["estype_stubs.h"] = EstypeStubs },
+                                                 ["-f", "RAM:out", "RAM:done", "ESHARP-END x"]);
+        Assert.True(exit == 0, output);
+        // Each line in one piece with interrupts off; a line over 4095 characters goes out in two; the piece the program wrote just
+        // before the stop file comes too, without its line feed; then the end marker without the prefix.
+        Assert.Equal("ES: first\n|ES: " + new string('a', 4095) + "\n|ES: " + new string('a', 905) + "\n|ES: partial\n|" +
+                     "ES: last, no line feed\n|ESHARP-END x\n|", output);
+        var (missing, said) = RunWithHostGccFlags(c, "", new System.Collections.Generic.Dictionary<string, string> { ["estype_stubs.h"] = EstypeStubs },
+                                                  ["-f", "RAM:nothere", "RAM:done"]);
+        Assert.Equal(10, missing);
+        Assert.Equal("estype: cannot open RAM:nothere\n|", said);
     }
 
     [Fact]
@@ -221,7 +297,7 @@ public class MorphOsVmTests
         var c = CompileOk(Program("", "Trace.Line(\"x\");"), Targets.MorphOs.ToOptions(trace: true));
         var start = c.IndexOf("#elif defined(__MORPHOS__)", StringComparison.Ordinal);
         Assert.True(start > 0, "MorphOS branch");
-        Assert.Contains("static inline void es_rawputchar(int32_t c) { RawPutChar((UBYTE)c); }", c[start..c.IndexOf("#elif defined(__mc68000__)", start, StringComparison.Ordinal)]);
+        Assert.Contains("RawPutChar((UBYTE)es_rawline[i]);", c[start..c.IndexOf("#elif defined(__mc68000__)", start, StringComparison.Ordinal)]);
         if (!HasGcc) return;
         // On the host C compiler the same block takes the no-op branch, and a program that traces still runs.
         var blockStart = c.IndexOf("#if defined(__AROS__)", StringComparison.Ordinal);
@@ -229,6 +305,39 @@ public class MorphOsVmTests
         var (exit, output) = RunWithHostGcc("#include <stdint.h>\n" + c[blockStart..(end + "#endif".Length)] +
                                             "\nint main(void) { es_rawioinit(); es_rawputchar('a'); return 7; }\n");
         Assert.True(exit == 7, output);
+    }
+
+    [Fact]
+    public void Morphos_trace_sends_each_line_in_one_piece_with_interrupts_off()
+    {
+        // The run harness's follower (estype -f, another process) writes whole lines under Disable(). A Trace line sent one character
+        // at a time could get one of them in its middle ("trace texES: ok foo"), and the ok line would be lost to the parse.
+        var c = CompileOk(Program("", "Trace.Write(\"ab\"); Trace.Line(\"cd\"); Trace.Value(\"n\", -12);"), Targets.MorphOs.ToOptions(trace: true));
+        Assert.Contains("atexit(es_rawflush);", c);   // text left without a line feed goes out when the program ends
+        if (!HasGcc) return;
+        var start = c.IndexOf("#elif defined(__MORPHOS__)", StringComparison.Ordinal);
+        var block = c[(c.IndexOf('\n', start) + 1)..c.IndexOf("#elif defined(__mc68000__)", start, StringComparison.Ordinal)].Replace("\r\n", "\n");
+        // A stand-in exec: '|' wherever interrupts come back on, that is where other debug output could come in.
+        const string exec = "#include <stdio.h>\ntypedef unsigned char UBYTE;\nstatic int es_off;\n" +
+                            "static inline void Disable(void) { es_off++; }\nstatic inline void Enable(void) { if (--es_off == 0) putchar('|'); }\n" +
+                            "static inline void RawPutChar(UBYTE c) { if (es_off != 1) fputs(\"[interrupts on]\", stdout); putchar(c); }\n";
+        Assert.Contains("#include <proto/exec.h>\n", block);
+        var (exit, output) = RunWithHostGcc("#include <stdint.h>\n" + block.Replace("#include <proto/exec.h>\n", exec) + @"
+static void put(const char *s) { while (*s) es_rawputchar((unsigned char)*s++); }
+int main(void)
+{
+    int i;
+    es_rawioinit();
+    put(""ab"");                         /* Trace.Write: waits for the line feed */
+    put(""cd\n"");                       /* Trace.Line: the whole line in one go */
+    for (i = 0; i < 600; i++) es_rawputchar('x');   /* a line longer than the buffer: two pieces */
+    put(""\n"");
+    put(""zz"");                         /* no line feed: sent when the program ends, with one */
+    return 0;
+}
+");
+        Assert.True(exit == 0, output);
+        Assert.Equal("||||abcd\n|" + new string('|', 511) + new string('x', 512) + "|" + new string('|', 88) + new string('x', 88) + "\n|||zz\n|", output);
     }
 
     private const string TypedPointerCall = @"

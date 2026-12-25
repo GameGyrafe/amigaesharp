@@ -31,7 +31,12 @@ which shares its lock, stale-pid, CD and helper-build code):
   program ends: two lines four seconds apart arrived together, and `samples/gui` never showed `SHOT` while it waited for a
   click. With the follower they arrive four seconds apart and `SHOT` comes in time. The pipe also delivers one empty line
   first, as on AmigaOS 4.1. 300 lines of up to 310 characters and a 3000-character line came through complete and in order
-  (checked with the piped helper, before the follower). The return code is a marker after the program (`$RC`).
+  (checked with the piped helper, before the follower). **Verified with the follower (2026-12-25):** a program writing 300 lines
+  of 306 characters, a 4008-character line and a last line without a line feed, with `--trace` lines between them (`Trace.Write`
+  + `Trace.Value` + a 120-character `Trace.Line` after every output line, and a `Trace.Write` without a line feed at the end):
+  `esharp test --target morphos --trace` 302 ok on both sides, they agree; all 600 Trace lines whole in the serial file. The
+  follower sends a line longer than 4095 characters as two lines (host test with the real estype.c on stand-in calls; such an
+  ok line would differ from the host's). The return code is a marker after the program (`$RC`).
 - **Screenshot, input, quit** go through QEMU's QMP socket (`screendump`, `input-send-event`, `quit`). Input: a USB tablet and
   keyboard on an extra PCI OHCI controller (MorphOS cannot use the board's VIA USB, and the PS/2 mouse buttons do nothing).
   **Found (verified):** MorphOS maps the tablet's range onto the front screen, not the display (a 320x200 program screen in a
@@ -42,6 +47,11 @@ which shares its lock, stale-pid, CD and helper-build code):
   confirmation on the serial port, copies `mos.img` to a backup next to it, commits the overlay and checks the result in a
   second boot.
 - **Trace on MorphOS:** `Trace.Write/Line/Value` used to compile to nothing on MorphOS; they now call `RawPutChar` (as on AROS).
+  Each Trace line is collected and sent in one piece with interrupts disabled (as the follower sends its lines), so a follower
+  line cannot land in the middle of a Trace line (**found (verified):** in a first try that sent `Trace.Write` text at once,
+  `trace ES: ok 27 ...` turned up in the long run above and that ok line was lost to the comparison). Text
+  from `Trace.Write` without a line feed waits for the next line feed; what is left when the program ends goes out then, with a
+  line feed (atexit: a gcc destructor did not run under the MorphOS start-up code). Lines over 512 characters go in pieces.
 - **Build fixes for MorphOS found by the runs** (gcc 15 makes `-Wincompatible-pointer-types` an error, and the MorphOS proto
   macros assign each argument to the declared parameter type): library calls pass pointer arguments through `void *` on MorphOS
   only (`samples/names` and `samples/dates` did not build before; the C of the other targets is unchanged), and the timer base is
