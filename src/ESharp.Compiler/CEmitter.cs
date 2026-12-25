@@ -3895,8 +3895,16 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
     private bool MethodFormats(IMethodSymbol m)
     {
         m = m.OriginalDefinition;
-        if (_formats.TryGetValue(m, out var known)) return known;
+        if (_formats.TryGetValue(m, out var known))
+        {
+            if (!known && _formatsActive.TryGetValue(m, out var at)) _formatsLow = Math.Min(_formatsLow, at);   // a provisional answer was used
+            return known;
+        }
+        var depth = _formatsActive.Count;
         _formats[m] = false;   // while it is being looked at (a recursion adds nothing)
+        _formatsActive[m] = depth;
+        var outerLow = _formatsLow;
+        _formatsLow = int.MaxValue;
         bool result;
         if (m.MethodKind == MethodKind.DelegateInvoke || m.IsVirtual || m.IsAbstract || m.IsOverride || m.ContainingType?.TypeKind == TypeKind.Interface) result = true;
         else if (m.DeclaringSyntaxReferences.Length == 0) result = m.ContainingType?.SpecialType == SpecialType.System_String && m.Name == "Substring";
@@ -3919,9 +3927,16 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
                 if (result) break;
             }
         }
-        _formats[m] = result;
+        _formatsActive.Remove(m);
+        // A false that leaned on the provisional entry of a method still being looked at further out is not final: do not keep it.
+        if (!result && _formatsLow < depth) _formats.Remove(m);
+        else _formats[m] = result;
+        _formatsLow = Math.Min(outerLow, _formatsLow < depth ? _formatsLow : int.MaxValue);
         return result;
     }
+
+    private readonly Dictionary<IMethodSymbol, int> _formatsActive = new(SymbolEqualityComparer.Default);
+    private int _formatsLow = int.MaxValue;
 
     /// <summary>How many strings evaluating <paramref name="e"/> formats by itself: its interpolated strings and concatenations that are not constants, and its Substring calls.</summary>
     private int CountFormatted(ExpressionSyntax e)
@@ -3933,6 +3948,9 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
                 n++;
             else if (x is InvocationExpressionSyntax inv && Model(inv).GetSymbolInfo(inv).Symbol is IMethodSymbol im && IsSubstring(im))
                 n++;
+            else if (x is InvocationExpressionSyntax { ArgumentList.Arguments.Count: > 0 } call && Model(call).GetTypeInfo(call).Type?.SpecialType == SpecialType.System_String
+                && !Model(call).GetConstantValue(call).HasValue)
+                n++;   // a string a call returns, held across a later operand, is copied back into one more ring buffer (CEmitter.Order.cs)
         return n;
     }
 

@@ -297,4 +297,36 @@ string e = """"; e += Fmt(5) + Burn(9); Line(e); Check(e == ""ret5b8-9"", ""+= w
         var body = "int n = 10; string a = $\"" + holes + "\"; Line(a); Check(a == \"[11][12][13][14][15][16][17][18][19]\", \"nine nested interpolations\");\n";
         RunBoth(HoleMembers, body);
     }
+
+    [Fact]
+    public void Mutually_recursive_methods_that_format_are_seen_as_formatting_wherever_they_are_first_looked_at()
+    {
+        const string members = HoleMembers + @"
+static string Ax(int n) { if (n > 0) Bx(n - 1); return $""a{n}""; }
+static int Bx(int n) { Ax(n); return n; }
+static string Pa(int n) { return Pb(n); }
+static string Pb(int n) { if (n > 0) return Pa(n - 1); string s = $""p{n}""; return s; }
+";
+        const string body = @"
+string w = $""{Ax(2)}""; Check(w == ""a2"", ""look at Ax first, in a hole"");
+string a = $""x{Bx(9)}""; Line(a); Check(a == ""x9"", ""after Ax"");
+string b = $""{Fmt(7)}-{Bx(9)}""; Line(b); Check(b == ""ret7-9"", ""a returned string, then a mutually recursive call"");
+string c = $""{Fmt(7)}-{Pa(3)}-{Fmt(8)}""; Line(c); Check(c == ""ret7-p0-ret8"", ""a recursive string function"");
+";
+        RunBoth(members, body);
+    }
+
+    [Fact]
+    public void A_string_a_call_returns_and_a_later_operand_restores_counts_as_a_ring_buffer_of_the_hole()
+    {
+        const string members = HoleMembers + @"
+static string Take(string a, int b) { return a; }
+";
+        const string body = @"
+string p = ""xyz"", q = ""ab"";
+string a = $""{p + q}{p + q}{p + q}{p + q}{p + q}{p + q}{Take(p.Substring(1), T(1))}""; Line(a); Check(a == ""xyzabxyzabxyzabxyzabxyzabxyzab"" + ""yz"", ""six formats, then a hole that restores a returned string"");
+string b = $""{p + q}{p + q}{p + q}{Take(Fmt(1), T(1))}{p + q}{p + q}{Take(p.Substring(1), T(2))}""; Line(b); Check(b == ""xyzabxyzabxyzabret1xyzabxyzabyz"", ""several restores in one interpolation"");
+";
+        RunBoth(members, body);
+    }
 }
