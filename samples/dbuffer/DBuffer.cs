@@ -89,7 +89,13 @@ public static class Program
     public static void Main()
     {
         Clock.Open();
-        Check(Video.Open(W, H, 3), "screen opens");
+        if (!Video.Open(W, H, 3))
+        {
+            Check(false, "screen opens");
+            Clock.Close();
+            return;
+        }
+        Check(true, "screen opens");
         Video.SetPalette(Palette);
         Check(Video.Buffering() == VideoBuffering.Single && !Video.IsDoubleBuffered(), "a new screen is single buffered");
         Video.Flip();
@@ -97,7 +103,14 @@ public static class Program
 
         // Swap where the system has screen buffers, else the offscreen bitmap.
         Video.FillRect(0, 0, W, H, 6);
-        Check(Video.EnableDoubleBuffer(), "double buffering turns on");
+        // Out of memory (chip RAM for the buffers): say so and stop, never go on with a back buffer that is not there.
+        if (!Video.EnableDoubleBuffer())
+        {
+            Check(false, "double buffering turns on");
+            Finish();
+            return;
+        }
+        Check(true, "double buffering turns on");
         VideoBuffering mode = Video.Buffering();
         Dos.PutStr("buffering: ");
         Dos.PutStr(ModeName(mode));
@@ -115,7 +128,13 @@ public static class Program
 
         // The offscreen bitmap (the fallback, also asked for directly).
         Video.FillRect(0, 0, W, H, 6);
-        Check(Video.EnableBackBuffer() && Video.Buffering() == VideoBuffering.Copy, "the offscreen back buffer turns on");
+        if (!Video.EnableBackBuffer())
+        {
+            Check(false, "the offscreen back buffer turns on");
+            Finish();
+            return;
+        }
+        Check(Video.Buffering() == VideoBuffering.Copy, "the offscreen back buffer turns on");
         Check(!Video.EnableDoubleBuffer() || Video.Buffering() == VideoBuffering.Copy, "the copy mode stays when asked for again");
         Exercise(VideoBuffering.Copy);
         Video.DisableDoubleBuffer();
@@ -128,6 +147,12 @@ public static class Program
         Dos.PutStr("SHOT\n");
         Dos.FlushOutput();
         Dos.Delay(150);
+        Finish();
+    }
+
+    /// <summary>Closes the screen and the clock, and checks that nothing is left on.</summary>
+    static void Finish()
+    {
         Video.Close();
         Check(!Video.IsOpen() && !Video.IsDoubleBuffered(), "screen closes and double buffering is off");
         Clock.Close();

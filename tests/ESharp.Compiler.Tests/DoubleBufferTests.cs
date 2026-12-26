@@ -45,9 +45,22 @@ public class DoubleBufferTests
     [InlineData(true, false)]
     [InlineData(false, false)]
     [InlineData(true, true)]
-    public void Amiga_double_buffer_runs_natively_against_a_screen_buffer_shim(bool messages, bool stuck)
+    [InlineData(true, false, true)]
+    public void Amiga_double_buffer_runs_natively_against_a_screen_buffer_shim(bool messages, bool stuck, bool outOfMemory = false)
     {
         if (!HasGcc) return;
+        // outOfMemory: both AllocScreenBuffer and AllocBitMap fail (no chip RAM left): both enables say false and drawing stays on the screen.
+        const string failBody = @"
+Video.Open(32, 16, 2);
+bool on = Video.EnableDoubleBuffer();
+bool copy = Video.EnableBackBuffer();
+Dos.PutStr(""on "" + (on ? 1 : 0) + "" "" + (copy ? 1 : 0) + "" "" + (int)Video.Buffering() + ""\n"");
+Video.FillRect(0, 0, 32, 16, 2);
+Video.Flip();
+Dos.PutStr(""single "" + Video.GetPixel(5, 5) + "" "" + (Video.IsDoubleBuffered() ? 1 : 0) + ""\n"");
+Video.DisableDoubleBuffer();
+Video.Close();
+Dos.PutStr(""closed\n"");";
         // stuck: the system never switches back to the screen's own bitmap, so the second one must not be freed while on display.
         const string stuckBody = @"
 Video.Open(32, 16, 2);
@@ -80,7 +93,7 @@ Video.Flip();
 Dos.PutStr(""copied "" + Video.GetPixel(5, 5) + ""\n"");
 Video.Close();
 Dos.PutStr(""closed\n"");";
-        string body = stuck ? stuckBody : normalBody;
+        string body = outOfMemory ? failBody : stuck ? stuckBody : normalBody;
         var c = CompileOk(Program("", body), new CompileOptions { Defines = new[] { "AMIGA", "X86_64", "ESHARP_HOSTC" } });
         string shim = @"#include <stdio.h>
 #include <stdlib.h>
@@ -89,6 +102,7 @@ Dos.PutStr(""closed\n"");";
 struct Library; struct Device;
 #define SHIM_MESSAGES " + (messages ? 1 : 0) + @"
 #define SHIM_STUCK " + (stuck ? 1 : 0) + @"
+#define SHIM_FAIL " + (outOfMemory ? 1 : 0) + @"
 typedef struct { int id; int w, h; uint8_t px[64 * 64]; } ShimBm;
 typedef struct { int pending; } ShimPort;
 static int shim_ids;
@@ -126,7 +140,7 @@ static inline int ReadPixel(void *rp, int x, int y) { ShimBm *b = shim_rpbm(rp);
 static inline void WaitTOF(void) { }
 static inline void WaitBlit(void) { }
 static inline void InitRastPort(void *rp) { memset(rp, 0, 176); }
-static inline void *AllocBitMap(uint32_t w, uint32_t h, uint32_t d, uint32_t f, void *fr) { (void)d; (void)f; (void)fr; return shim_newbm((int)w, (int)h); }
+static inline void *AllocBitMap(uint32_t w, uint32_t h, uint32_t d, uint32_t f, void *fr) { (void)d; (void)f; (void)fr; if (SHIM_FAIL) return NULL; return shim_newbm((int)w, (int)h); }
 static inline void FreeBitMap(void *b) { printf(""shim: free bitmap %d\n"", ((ShimBm *)b)->id); free(b); }
 static inline int BltBitMap(void *s, int xs, int ys, void *d, int xd, int yd, int w, int h, uint32_t m, uint32_t mask, void *t)
 {
@@ -138,6 +152,7 @@ static inline void BltBitMapRastPort(void *s, int xs, int ys, void *rp, int xd, 
 static inline void *AllocScreenBuffer(void *sc, void *bm, uint32_t flags)
 {
     (void)sc; (void)bm;
+    if (SHIM_FAIL) return NULL;
     unsigned char *sb = calloc(1, 16);
     ShimBm *b = shim_bm0;
     if (flags == 2) { b = shim_newbm(32, 16); memcpy(b->px, shim_bm0->px, sizeof b->px); }
@@ -182,6 +197,11 @@ static inline uint32_t ChangeScreenBuffer(void *sc, void *sb)
         };
         var (code, output) = RunWithHostGcc(c, headers);
         Assert.True(code == 0, output);
+        if (outOfMemory)
+        {
+            Assert.Equal("on 0 0 0\nsingle 2 0\nshim: close, bitmap 0 on display\nclosed\n", output);
+            return;
+        }
         if (stuck)
         {
             Assert.Equal(

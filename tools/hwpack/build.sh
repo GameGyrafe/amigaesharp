@@ -61,14 +61,25 @@ grep -o '^Execute RunOne [^ ]* [^ ]*' "$here/RunAll" | awk '{print $4}' | sort -
 done
 
 fi
-cp "$here/RunAll" "$here/RunOne" "$out/"
+cp "$here/RunOne" "$out/"
+if [ $adfonly = 0 ]; then
+  # The expected ok counts come from a host run of each sample (counts.sh), so they follow the samples: RunAll in the repo only has
+  # @ok:SAMPLE@ placeholders, filled in here.
+  cp "$here/RunAll" "$out/RunAll"
+  while read -r line; do
+    key="${line% *}"; n="${line##* }"   # the key may hold the program's arguments
+    sed -i "s|@ok:$key@|$n|" "$out/RunAll"
+  done < <("$here/counts.sh")
+  ! grep -q '@ok:' "$out/RunAll" || { echo "RunAll still has an expected count that counts.sh did not fill in" >&2; exit 1; }
+fi
 cp "$here/README.txt" "$out/README.txt"
 echo "$samples Summary" > "$out/samples.txt"
 git rev-parse --short HEAD > "$out/BUILD" 2>/dev/null || echo unknown > "$out/BUILD"
 # The floppy image(s). mkadf.py is our own writer (python3 standard library only); it stops with "disk full" if the pack does not fit.
 adf="${out%/}.adf"
-# The icons on the floppy go without their NewIcons image (issue #101): with it they need about 55 KB more than the disk has free.
-# The pack drawer keeps the full icons.
+# The floppy has no icons but those of the programs RunAll does not start (hwinfo, gui): a file costs a header block plus its data blocks,
+# so the 40 icons of 2 KB took about 120 KB of the disk and the results (about 105 KB) no longer fitted: the disk ran full at dbuffer
+# and the run stalled there (issue #191). The pack drawer keeps all the icons, with their NewIcons images (issue #101).
 # The floppy leaves out the programs that need MUI (a floppy-only A1200 has none), guiclass (gui's twin), wbstart (a Workbench-start check)
 # and the two card games (rummy 82 KB, cards 68 KB): the programs grew since the pack was first built, the whole pack is now about 1 MB,
 # over the disk's 880 KB, and the results need about 105 KB (two files per program, each a header block and a data block: with 97 KB free
@@ -77,8 +88,13 @@ adf="${out%/}.adf"
 floppyskip="mui muiclass guiclass wbstart rummy cards"
 adfdir="$(mktemp -d)"; trap 'rm -rf "$adfdir"' EXIT
 cp -r "$out"/. "$adfdir"/; for p in $floppyskip; do rm -f "$adfdir/$p" "$adfdir/$p.info"; done; python3 -I "$here/stripni.py" "$adfdir"/*.info
-python3 -I "$here/mkadf.py" create "$adfdir" "$adf" --name HWTEST --protect 'RunAll=srwed' --protect 'RunOne=srwed' \
+for i in "$adfdir"/*.info; do case "$(basename "$i" .info)" in hwinfo|gui) ;; *) rm -f "$i";; esac; done
+made="$(python3 -I "$here/mkadf.py" create "$adfdir" "$adf" --name HWTEST --protect 'RunAll=srwed' --protect 'RunOne=srwed')" \
   || { echo "The pack does not fit on one 880 KB floppy. Add the biggest programs (cards, rummy, ...) to floppyskip above (RunOne reports a program that is not there as skipped)." >&2; exit 1; }
+# The results need about 105 KB; a disk that is too full stalls the run late (issue #191), so refuse an image with less room than 130 KB.
+echo "$made"
+kbfree="$(echo "$made" | sed -nE 's/.* ([0-9]+) KB free.*/\1/p')"
+[ -n "$kbfree" ] && [ "$kbfree" -ge 130 ] || { echo "Only ${kbfree:-?} KB are free on $adf: the results need about 105 KB and the disk must keep 130 KB. Add programs to floppyskip." >&2; exit 1; }
 if [ -n "$bootwb" ]; then
   bootadf="${out%/}-boot.adf"
   # The bootable image holds AmigaOS files: refuse to write it anywhere git does not ignore (obj/ is ignored).
