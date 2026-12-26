@@ -972,6 +972,9 @@ public static unsafe class Video
     /// <summary>Host: whether the system gives screen buffers. Tests set it to false to check the offscreen-bitmap fallback.</summary>
     public static bool HostScreenBuffers = true;
 
+    /// <summary>Host: when true no back buffer can be had (the allocations fail): <see cref="EnableDoubleBuffer"/> and <see cref="EnableBackBuffer"/> return false and drawing stays single buffered. Tests set it to check what a program does on a machine that is out of chip memory.</summary>
+    public static bool HostFailBuffers;
+
     /// <summary>Host: the pixels on display, one byte per pixel. Without double buffering it is <see cref="HostPixels"/>, which is where drawing goes.</summary>
     public static byte[] HostShown => _hostBuffering == VideoBuffering.Single ? _pixels : _shown;
 
@@ -986,6 +989,7 @@ public static unsafe class Video
     {
         if (!_open) return false;
         if (_hostBuffering != VideoBuffering.Single) return true;
+        if (HostFailBuffers) return false;
         if (!HostScreenBuffers) return EnableBackBuffer();
         StartBuffers(VideoBuffering.Swap);
         return true;
@@ -995,6 +999,7 @@ public static unsafe class Video
     {
         if (!_open) return false;
         if (_hostBuffering != VideoBuffering.Single) return _hostBuffering == VideoBuffering.Copy;
+        if (HostFailBuffers) return false;
         StartBuffers(VideoBuffering.Copy);
         return true;
     }

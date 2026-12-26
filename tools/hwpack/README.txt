@@ -25,14 +25,16 @@ in an emulator. Your run is the first on real hardware.
 
 1b. The floppy image (obj/hwtest.adf)
    tools/hwpack/build.sh also writes the whole pack as ONE 880 KB AmigaDOS floppy image, hwtest.adf (FFS, volume
-   HWTEST, a data disk: only E# files, no AmigaOS files, not bootable; about 760 KB used, about 120 KB left for results).
+   HWTEST, a data disk: only E# files, no AmigaOS files, not bootable; about 675 KB used, about 205 KB left for results).
    The floppy leaves out six programs for lack of room: mui and muiclass (they need MUI, which a floppy-only machine rarely
    has), guiclass (the same window as gui, written as a class), wbstart (the Workbench start check, section 4a) and the two card
    games rummy (82 KB) and cards (68 KB). RunAll reports each one it would run as "not in this pack ... skipped". They are in the
    pack drawer: run those from a hard disk copy (or the emulator). The results need about 105 KB of the disk: with less free
-   space the run fills the disk and stalls.
-   Every program has a Workbench icon (NAME.info, written by esharp build): open the disk's window on Workbench and double-click a program to
-   start it (a console window for its output may open: seen for the wbstart sample, not checked for these programs; RunAll still needs a Shell). The bootable variant in d) has no icons (no room).
+   space the run fills the disk and stalls (build.sh refuses an image with less than 130 KB free).
+   In the pack drawer every program has a Workbench icon (NAME.info, written by esharp build): open the window and double-click a program to
+   start it (a console window for its output may open: seen for the wbstart sample, not checked for these programs; RunAll still needs a Shell).
+   The floppy keeps only the icons of hwinfo and gui (each icon costs six disk blocks, 40 of them took the room the results need), and the
+   bootable variant in d) has no icons either.
    a) A real Amiga 1200 with only a floppy drive (no hard disk, no fast RAM; often Kickstart 3.0). A stock A1200 has ONE
       floppy drive: use the bootable variant in d) (one disk, no swapping). The Workbench-disk way below was run in the
       emulator with TWO drives (Workbench in DF0, pack in DF1); the one-drive version of it is NOT VERIFIED (steps further down).
@@ -83,7 +85,7 @@ in an emulator. Your run is the first on real hardware.
       startup-sequence we wrote. build.sh refuses to write it anywhere that git does not ignore. Boot it alone in DF0: it runs SetPatch (copied from your disk, as a real Workbench does), then RunAll, and leaves a shell. THIS DISK HOLDS COPYRIGHTED AMIGAOS FILES: use it
       yourself, never share it, attach it to a report or commit it (obj/ is git-ignored). Emulated:
         tools/hwpack/run-emulated.sh --boot-floppy obj/hwtest-boot.adf --rom <rom>
-      The pack disk with 880 KB has room for results, but the boot variant has only about 108 KB left: if the disk fills up
+      The pack disk with 880 KB has room for results, but the boot variant (without boopsi, for room) keeps about 143 KB, build.sh refuses under 130 KB: if the disk fills up
       during the run, delete README.txt on it (or use the two-disk way in a)).
 
 2. Run it
@@ -118,9 +120,11 @@ in an emulator. Your run is the first on real hardware.
    no output, or an "ok" count that differs from the count an emulated A1200 (Kickstart 3.1, Workbench 3.1) gives;
    the last lines of SUMMARY.txt list those programs. FAIL is the thing to report; a count difference is a
    note, and sometimes expected (below). Emulator counts:
+     (build.sh fills these into RunAll from a host run of each sample, tools/hwpack/counts.sh; the four that differ on the
+     emulated machine are in tools/hwpack/count-overrides.txt: asl, rtg, cards, rummy)
      phase2 32, memory 19, generics 24, properties 18, operators 20, language 39, collections 20, inherit 24,
-     lambdas 16, closures 23, linq 37, refs 18, patterns 23, objects 21 (and 21 again with the arguments SEED=42 auto, which
-     RunAll passes as AmigaDOS arguments), names 12, dates 19, interrupts 14, timing 10, fonts 8, iff 10,
+     lambdas 16, closures 38, linq 37, refs 18, patterns 23, objects 24 (and 24 again with the arguments SEED=42 auto, which
+     RunAll passes as AmigaDOS arguments), names 12, dates 19, interrupts 14, timing 10, fonts 8, iff 34,
      controls 12, keys 8, asl 3, boopsi 37, screen 23, aga 6, assets 17, rtg 5, sound 21, dbuffer 30, textspeed 1,
      cards 15, rummy 28, retcode 1, mui 32 and muiclass 26 (both only with MUI installed, see below).
    retcode prints one ok line and ends with return code 0. To see a return code reach the script, run it by hand with

@@ -915,6 +915,20 @@ public class HostTargetTests
             Assert.Contains(buffers ? "buffering: swap" : "buffering: copy", output);
         }
     }
+
+    [Fact]
+    public void Dbuffer_sample_prints_FAIL_and_returns_when_no_back_buffer_can_be_had()
+    {
+        using var console = HostConsole.Capture();
+        ESharp.Platform.Video.HostFailBuffers = true;
+        try { DBufferSample.Program.Main(); }
+        finally { ESharp.Platform.Video.HostFailBuffers = false; }
+        var lines = console.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Contains("FAIL double buffering turns on", lines);
+        Assert.Equal("ok screen closes and double buffering is off", lines[^1]);   // it stopped there: the rest of the checks never ran
+        Assert.DoesNotContain(lines, l => l.StartsWith("buffering:"));
+        Assert.False(ESharp.Platform.Video.IsOpen());
+    }
 }
 
 /// <summary>What samples/phase2 prints: one "ok" line per check. Shared by the host, C and Amiga runs.</summary>

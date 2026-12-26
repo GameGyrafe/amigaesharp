@@ -35,70 +35,70 @@ Echo "started:" >>results/TIMES.txt
 Date >>results/TIMES.txt
 
 Execute RunOne hello hello text
-Execute RunOne phase2 phase2 32
-Execute RunOne memory memory 19
-Execute RunOne generics generics 24
-Execute RunOne properties properties 18
-Execute RunOne operators operators 20
-Execute RunOne language language 39
-Execute RunOne collections collections 20
-Execute RunOne inherit inherit 24
-Execute RunOne lambdas lambdas 16
-Execute RunOne closures closures 23
-Execute RunOne linq linq 37
-Execute RunOne refs refs 18
-Execute RunOne patterns patterns 23
-Execute RunOne objects objects 21
+Execute RunOne phase2 phase2 @ok:phase2@
+Execute RunOne memory memory @ok:memory@
+Execute RunOne generics generics @ok:generics@
+Execute RunOne properties properties @ok:properties@
+Execute RunOne operators operators @ok:operators@
+Execute RunOne language language @ok:language@
+Execute RunOne collections collections @ok:collections@
+Execute RunOne inherit inherit @ok:inherit@
+Execute RunOne lambdas lambdas @ok:lambdas@
+Execute RunOne closures closures @ok:closures@
+Execute RunOne linq linq @ok:linq@
+Execute RunOne refs refs @ok:refs@
+Execute RunOne patterns patterns @ok:patterns@
+Execute RunOne objects objects @ok:objects@
 Echo "(objects-args: the same program with AmigaDOS arguments)"
-Execute RunOne objects-args objects 21 "SEED=42 auto"
+Execute RunOne objects-args objects @ok:objects SEED=42 auto@ "SEED=42 auto"
 Echo "(mainargs: prints its arguments and ends with return code 3)"
 Execute RunOne mainargs mainargs text "ONE *"two words*" RC=3"
 Echo "(retcode: ends with return code 0; the README.txt has a check with TARGETRC=5)"
-Execute RunOne retcode retcode 1
-Execute RunOne names names 12
-Execute RunOne dates dates 19
+Execute RunOne retcode retcode @ok:retcode@
+Execute RunOne names names @ok:names@
+Execute RunOne dates dates @ok:dates@
 Echo "(interrupts: a vertical-blank server counts frames)"
-Execute RunOne interrupts interrupts 14
+Execute RunOne interrupts interrupts @ok:interrupts@
 Echo "(trace: also writes 9 lines to the serial port)"
 Execute RunOne trace trace text
 Echo "(timing: a second of vertical blanks)"
-Execute RunOne timing timing 10
+Execute RunOne timing timing @ok:timing@
 Echo "(fonts: text in topaz and, if installed, a disk font)"
-Execute RunOne fonts fonts 8
+Execute RunOne fonts fonts @ok:fonts@
 Echo "(iff: writes and reads back an IFF file in RAM:)"
-Execute RunOne iff iff 10
+Execute RunOne iff iff @ok:iff@
 Echo "(controls: timer and joystick: move the stick in port 1 if you like)"
-Execute RunOne controls controls 12
+Execute RunOne controls controls @ok:controls@
 Echo "(keys: a blank screen: press A within 10 seconds, or wait)"
-Execute RunOne keys keys 8
+Execute RunOne keys keys @ok:keys@
 Echo "(asl: allocation checks only; the requester is a by-eye test, see README.txt)"
-Execute RunOne asl asl 3
+Execute RunOne asl asl @ok:asl@
 Echo "(boopsi: a small window with buttons, a slider and a text field opens and closes again)"
-Execute RunOne boopsi boopsi 37
+Execute RunOne boopsi boopsi @ok:boopsi@
 Echo "(muicheck: the version of muimaster.library, or 'not installed')"
 Execute RunOne muicheck muicheck text
 Echo "(mui and muiclass need MUI, which you install yourself: without it each prints skip and counts as skipped)"
 Stack 65536
-Execute RunOne mui mui 32
-Execute RunOne muiclass muiclass 26
+Execute RunOne mui mui @ok:mui@
+Execute RunOne muiclass muiclass @ok:muiclass@
 Stack 16000
 Echo "(screen: a card picture appears for a few seconds)"
-Execute RunOne screen screen 23
+Execute RunOne screen screen @ok:screen@
 Echo "(aga: a 256 colour picture appears for a few seconds)"
-Execute RunOne aga aga 6
+Execute RunOne aga aga @ok:aga@
 Echo "(assets: dithered gradients and a badge appear; a short beep)"
-Execute RunOne assets assets 17
-Execute RunOne rtg rtg 5
+Execute RunOne assets assets @ok:assets@
+Execute RunOne rtg rtg @ok:rtg@
 Echo "(sound: you should hear tones)"
-Execute RunOne sound sound 21
+Execute RunOne sound sound @ok:sound@
 Echo "(dbuffer: a moving bar flips between two buffers for a few seconds)"
-Execute RunOne dbuffer dbuffer 30
+Execute RunOne dbuffer dbuffer @ok:dbuffer@
 Echo "(textspeed: a screen of text, then a speed note)"
-Execute RunOne textspeed textspeed 1
+Execute RunOne textspeed textspeed @ok:textspeed@
 Echo "(cards: a round of higher/lower; Esc quits, or leave it for about 10 seconds)"
-Execute RunOne cards cards 15
+Execute RunOne cards cards @ok:cards@
 Echo "(rummy: a game of rummy; Esc quits, or leave it for about 10 seconds)"
-Execute RunOne rummy rummy 28
+Execute RunOne rummy rummy @ok:rummy@
 
 If EXISTS T:hwpack-resume
   Delete T:hwpack-resume QUIET
