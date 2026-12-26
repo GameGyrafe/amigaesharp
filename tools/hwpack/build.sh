@@ -110,11 +110,18 @@ if [ -n "$bootwb" ]; then
     from+=(--from-adf "$bootwb:$f"); done
   # The bootable image has about 108 KB free without icons and the icons (37 files of 2 KB, 5 blocks each) need about 120 KB, so it
   # is written from a copy of the pack without the .info files; the one-disk pack above and the pack drawer keep them.
+  # Without icons it still had only 106 KB free once the AmigaOS files were on it (the results need about 105 KB, issue #191), so the
+  # bootable image also leaves out boopsi (37 KB); RunOne reports it as not in this pack.
+  bootskip="boopsi"
   noicons="$(mktemp -d)"; trap 'rm -rf "$noicons" "$adfdir"' EXIT
-  cp -r "$out"/. "$noicons"/; rm -f "$noicons"/*.info; for p in $floppyskip; do rm -f "$noicons/$p"; done
-  python3 -I "$here/mkadf.py" create "$noicons" "$bootadf" --name HWTEST --bootblock-from "$bootwb" --protect 'RunAll=srwed' --protect 'RunOne=srwed' \
+  cp -r "$out"/. "$noicons"/; rm -f "$noicons"/*.info; for p in $floppyskip $bootskip; do rm -f "$noicons/$p"; done
+  bootmade="$(python3 -I "$here/mkadf.py" create "$noicons" "$bootadf" --name HWTEST --bootblock-from "$bootwb" --protect 'RunAll=srwed' --protect 'RunOne=srwed' \
     --protect 'S/Startup-Sequence=srwed' "${from[@]}" --file S/Startup-Sequence="$here/boot-startup" \
-    || { echo "The pack plus the AmigaOS files does not fit on one floppy." >&2; exit 1; }
+    )" || { echo "The pack plus the AmigaOS files does not fit on one floppy." >&2; exit 1; }
+  # The same room the plain floppy must keep for the results (issue #191): refuse a bootable image that would stall late.
+  echo "$bootmade"
+  bootfree="$(echo "$bootmade" | sed -nE 's/.* ([0-9]+) KB free.*/\1/p')"
+  [ -n "$bootfree" ] && [ "$bootfree" -ge 130 ] || { echo "Only ${bootfree:-?} KB are free on $bootadf: the results need about 105 KB and the disk must keep 130 KB. Add programs to floppyskip or drop AmigaOS files." >&2; exit 1; }
   echo "$bootadf holds AmigaOS files from your Workbench disk: for your own use only, never commit or share it."
 fi
 echo "Hardware test pack in $out ($(du -sh "$out" | cut -f1)); $(echo $samples | wc -w) programs plus Summary."

@@ -85,7 +85,7 @@ in an emulator. Your run is the first on real hardware.
       startup-sequence we wrote. build.sh refuses to write it anywhere that git does not ignore. Boot it alone in DF0: it runs SetPatch (copied from your disk, as a real Workbench does), then RunAll, and leaves a shell. THIS DISK HOLDS COPYRIGHTED AMIGAOS FILES: use it
       yourself, never share it, attach it to a report or commit it (obj/ is git-ignored). Emulated:
         tools/hwpack/run-emulated.sh --boot-floppy obj/hwtest-boot.adf --rom <rom>
-      The pack disk with 880 KB has room for results, but the boot variant has only about 108 KB left: if the disk fills up
+      The pack disk with 880 KB has room for results, but the boot variant (without boopsi, for room) keeps about 143 KB, build.sh refuses under 130 KB: if the disk fills up
       during the run, delete README.txt on it (or use the two-disk way in a)).
 
 2. Run it
