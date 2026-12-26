@@ -25,6 +25,22 @@ public class DoubleBufferTests
             Assert.Contains(call, r.C!);
     }
 
+    /// <summary>
+    /// MorphOS (issue #189): no screen buffers (drawing through the screen's own buffer went to the other one in the VM), so the
+    /// offscreen bitmap; blits, and the copy at each Flip, go through BltMaskBitMapRastPort with a full mask (a plain
+    /// BltBitMapRastPort from a planar bitmap drew nothing on the graphics card screen there), and templates through BltPattern.
+    /// </summary>
+    [Fact]
+    public void Dbuffer_sample_compiles_for_morphos_with_the_offscreen_bitmap_and_masked_blits()
+    {
+        var r = EsCompiler.Compile(new[] { new SourceFile("DBuffer.cs", File.ReadAllText(Path.Combine(Samples, "dbuffer", "DBuffer.cs"))) }, Targets.Find("morphos")!.ToOptions());
+        Assert.True(r.Success, string.Join("\n", r.Diagnostics));
+        foreach (var call in new[] { "InitRastPort(", "AllocBitMap(", "FreeBitMap(", "BltBitMap(", "BltMaskBitMapRastPort(", "BltPattern(" })
+            Assert.Contains(call, r.C!);
+        foreach (var call in new[] { "AllocScreenBuffer(", "BltBitMapRastPort(", "BltTemplate(" })
+            Assert.DoesNotContain(call, r.C!);
+    }
+
     [Fact]
     public void Dbuffer_sample_compiles_for_sdl_with_two_framebuffers()
     {

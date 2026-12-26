@@ -174,8 +174,14 @@ public class FontAssetTests : IDisposable
         if (target == "sdl") Assert.Contains("es_sdl_fill(", r.C!);
         else
         {
-            // Amiga: one BltTemplate per piece of a line, the strip in chip RAM.
-            Assert.Contains("BltTemplate(", r.C!);
+            // Amiga: one BltTemplate per piece of a line, the strip in chip RAM; on MorphOS one BltPattern with the strip as the mask
+            // (BltTemplate draws nothing on a screen in the MorphOS VM, issue #189).
+            if (target == "morphos")
+            {
+                Assert.Contains("BltPattern(", r.C!);
+                Assert.DoesNotContain("BltTemplate(", r.C!);
+            }
+            else Assert.Contains("BltTemplate(", r.C!);
             if (target == "m68k") Assert.Contains("__chip", r.C!);
         }
     }

@@ -81,6 +81,12 @@ public static unsafe class Graphics
     [AmigaLib("graphics", -354)] public static extern void SetDrMd(void* rastPort, int drawMode);
     /// <summary>graphics.library BltTemplate(): draws a one-plane template (word aligned, chip RAM) in the rast port's pen and draw mode.</summary>
     [AmigaLib("graphics", -36)] public static extern void BltTemplate(byte* source, int xSrc, int srcModulo, void* destRastPort, int xDest, int yDest, int xSize, int ySize);
+    /// <summary>
+    /// graphics.library BltPattern(): fills the rectangle (<paramref name="xMin"/>, <paramref name="yMin"/>) to (<paramref name="xMax"/>,
+    /// <paramref name="yMax"/>) with the rast port's area pattern (solid without one) where <paramref name="mask"/> has a bit set
+    /// (<paramref name="maskBytesPerRow"/> bytes per row, word aligned, chip RAM), in the pen and draw mode. Used on MorphOS instead of BltTemplate.
+    /// </summary>
+    [AmigaLib("graphics", -312)] public static extern void BltPattern(void* rastPort, byte* mask, int xMin, int yMin, int xMax, int yMax, uint maskBytesPerRow);
     /// <summary>graphics.library WaitBlit(): returns when the blitter is idle (blitter calls can return while the blit still runs).</summary>
     [AmigaLib("graphics", -228)] public static extern void WaitBlit();
     [AmigaLib("graphics", -606)] public static extern void BltBitMapRastPort(void* srcBitMap, int xSrc, int ySrc,
