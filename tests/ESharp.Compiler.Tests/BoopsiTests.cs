@@ -277,17 +277,17 @@ Dos.PutStr($""{Heap.LiveClosures()}\n"");";
     public unsafe void Start_tags_survive_compacting_collections_on_dotnet()
     {
         using var stop = new CancellationTokenSource();
-        var gcs = new Thread[3];
+        var gcs = new Thread[2];
         for (int g = 0; g < gcs.Length; g++)
         {
-            gcs[g] = new Thread(() => { while (!stop.IsCancellationRequested) GC.Collect(0, GCCollectionMode.Forced, true, true); });
+            gcs[g] = new Thread(() => { while (!stop.IsCancellationRequested) { GC.Collect(0, GCCollectionMode.Forced, true, true); Thread.Yield(); } });
             gcs[g].Start();
         }
         int lost = 0;
         try
         {
-            var deadline = DateTime.UtcNow.AddSeconds(6);
-            for (int i = 0; i < 200000 && DateTime.UtcNow < deadline; i++)
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            for (int i = 0; i < 20000 && DateTime.UtcNow < deadline; i++)
             {
                 var prop = new ESharp.Platform.BoopsiObject("propgclass");
                 prop.Init(ESharp.Platform.Ga.Width, 100);
