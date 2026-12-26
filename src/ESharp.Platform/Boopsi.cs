@@ -416,13 +416,23 @@ public unsafe class BoopsiObject
     internal bool CreateSelf()
     {
         if (_created || _initFailed) return false;
+#if AMIGA
         nuint* tags = _init.End();
         if (tags == null) return false;
-#if AMIGA
         BoopsiNative.es_boopsi_prepare();
         _handle = NewSystem(_className, tags);
         if (_handle == null) return false;
 #else
+        // _init lives inside this (movable) object: pin it while its pairs are copied to the stack, and read the copy.
+        nuint* tags = stackalloc nuint[32];
+        fixed (TagList* pinned = &_init)
+        {
+            nuint* src = pinned->End();
+            if (src == null) return false;
+            int n = 0;
+            while (n < 30 && src[n] != 0) { tags[n] = src[n]; tags[n + 1] = src[n + 1]; n += 2; }
+            tags[n] = 0;
+        }
         if (!HostKnowsClass(Cast.PtrToString(_className))) return false;
         _handle = Cast.ObjectToPtr(this);
         _hostCount = 0;

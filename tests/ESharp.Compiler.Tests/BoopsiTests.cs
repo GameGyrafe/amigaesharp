@@ -271,6 +271,39 @@ Dos.PutStr($""{Heap.LiveClosures()}\n"");";
         Assert.True(output.IndexOf("[draw frameiclass]", StringComparison.Ordinal) < output.IndexOf("[add strgclass]", StringComparison.Ordinal), output);
     }
 
+    // Issue #192: the host fake read the start tags through a pointer into the object's own TagList field; a compacting collection
+    // between End() and the read moved the object and the starting position read back 0.
+    [Fact]
+    public unsafe void Start_tags_survive_compacting_collections_on_dotnet()
+    {
+        using var stop = new CancellationTokenSource();
+        var gcs = new Thread[3];
+        for (int g = 0; g < gcs.Length; g++)
+        {
+            gcs[g] = new Thread(() => { while (!stop.IsCancellationRequested) GC.Collect(0, GCCollectionMode.Forced, true, true); });
+            gcs[g].Start();
+        }
+        int lost = 0;
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(6);
+            for (int i = 0; i < 200000 && DateTime.UtcNow < deadline; i++)
+            {
+                var prop = new ESharp.Platform.BoopsiObject("propgclass");
+                prop.Init(ESharp.Platform.Ga.Width, 100);
+                prop.Init(ESharp.Platform.Ga.Height, 10);
+                prop.Init(ESharp.Platform.Pga.Freedom, ESharp.Platform.Pga.FreeHoriz);
+                prop.Init(ESharp.Platform.Pga.Total, 100);
+                prop.Init(ESharp.Platform.Pga.Visible, 10);
+                prop.Init(ESharp.Platform.Pga.Top, 5);
+                if (!prop.Create() || prop.Get(ESharp.Platform.Pga.Top) != 5) lost++;
+                prop.Dispose();
+            }
+        }
+        finally { stop.Cancel(); foreach (var g in gcs) g.Join(); }
+        Assert.Equal(0, lost);
+    }
+
     [Fact]
     public void Boopsi_sample_runs_the_same_on_dotnet()
     {
