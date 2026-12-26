@@ -64,7 +64,8 @@ and esharp runs wait for each other (`/tmp/esharp-morphosvm.lock`; the helper sc
 
 1. The program, `estype` and the script `autorun` go on an ISO 9660 CD image labelled `ESTEST`, with Rock Ridge modes 755
    (they become the protection bits; `genisoimage` comes from the host or the `--docker` image). MorphOS mounts it as `CD0:`
-   with the volume name `ESTEST:`.
+   with the volume name `ESTEST:`. E# Amiga libraries the program uses (every `.library` next to it, which `esharp build` puts there) go into
+   the CD's `Libs` drawer, and `autorun` runs `Assign LIBS: ESTEST:Libs ADD` before the program.
 2. QEMU boots the overlay with the CD, its display off, the serial port written to `obj/morphos/run/serial.log` and QMP on
    a unix socket.
 3. The hook in `S:User-Startup` sees the volume `ESTEST:` and executes `ESTEST:autorun`. The MorphOS Startup-Sequence runs

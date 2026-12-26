@@ -219,16 +219,43 @@ int main(void)
         EsCompiler.Compile(new[] { new SourceFile("lib.cs", source) }, new CompileOptions { Defines = target.Defines, TargetName = target.Name, AmigaLibrary = Options });
 
     [Fact]
-    public void A_library_builds_for_m68k_AROS_and_AmigaOS_4_and_says_why_not_elsewhere()
+    public void A_library_builds_for_m68k_AROS_AmigaOS_4_and_MorphOS_and_says_why_not_on_sdl()
     {
-        foreach (var t in new[] { Targets.M68k, Targets.Aros, Targets.ArosI386, Targets.Os4 })
+        foreach (var t in new[] { Targets.M68k, Targets.Aros, Targets.ArosI386, Targets.Os4, Targets.MorphOs })
             Assert.True(CompileLibraryFor(t).Success, t.Name + ": " + string.Join("\n", CompileLibraryFor(t).Diagnostics));
-        foreach (var (t, why) in new[] { (Targets.MorphOs, "MorphOS"), (Targets.Sdl, "sdl has no shared libraries") })
+        var r = CompileLibraryFor(Targets.Sdl);
+        Assert.False(r.Success);
+        Assert.Null(r.C);   // no half-made library
+        Assert.Contains(r.Diagnostics, d => d.Id == "ES0134" && d.GetMessage().Contains("sdl has no shared libraries"));
+    }
+
+    [Fact]
+    public void The_MorphOS_library_C_has_a_PPC_Resident_native_functions_and_r14_for_the_openers_data()
+    {
+        var r = CompileLibraryFor(Targets.MorphOs);
+        Assert.True(r.Success, string.Join("\n", r.Diagnostics));
+        var c = r.C!.Replace("\r\n", "\n");
+        Assert.DoesNotContain("_es_lib_romtag:", c);   // no m68k RomTag asm
+        Assert.Contains("#elif defined(__MORPHOS__)\n", c);
+        Assert.Contains("register struct es_rt *es_d __asm__(\"r14\");", c);
+        Assert.Contains("#include <emul/emulregs.h>", c);
+        // The Resident: RTF_PPC (a PowerPC init with the segment list and SysBase), RTF_EXTENDED (the revision); no RTF_AUTOINIT.
+        Assert.Contains("    RTC_MATCHWORD, &es_lib_romtag, &es_lib_romtag + 1, RTF_PPC | RTF_EXTENDED, 3, NT_LIBRARY, 0,\n" +
+                        "    (char *)es_lib_name, (char *)es_lib_id, (APTR)es_lib_init, 7, NULL,\n", c);
+        Assert.Contains("MakeLibrary((APTR)es_lib_vectors, NULL, NULL, sizeof(struct es_lib_head), 0);", c);
+        Assert.Contains("AddLibrary(&base->lib);", c);
+        // Native PowerPC functions that read the base and the arguments from the emulated registers (the .fd file's).
+        Assert.Contains("    (APTR)FUNCARRAY_32BIT_NATIVE,\n    (APTR)es_lib_open, (APTR)es_lib_close, (APTR)es_lib_expunge, (APTR)es_lib_reserved,\n    (APTR)es_lib_entry_Add,", c);
+        Assert.Contains("static void es_lib_entry_Move(void)   /* -48 */\n{\n    struct es_lib_head *es_base = (struct es_lib_head *)REG_A6;\n" +
+                        "    uintptr_t p = REG_A0;\n    uintptr_t dx = REG_D0;\n    es_lib_call_Move(ES_LIB_DATA(es_base), (Es_T_Point *)p, (int32_t)dx);\n}", c);
+        Assert.Contains("__attribute__((used)) int32_t __start(void) { return -1; }", c);
+        Assert.DoesNotContain("CacheClearU", c);   // MorphOS warns about CacheClearU from PowerPC code
+        // The other targets' C does not have the MorphOS parts.
+        foreach (var t in new[] { Targets.M68k, Targets.Aros, Targets.Os4 })
         {
-            var r = CompileLibraryFor(t);
-            Assert.False(r.Success);
-            Assert.Null(r.C);   // no half-made library
-            Assert.Contains(r.Diagnostics, d => d.Id == "ES0134" && d.GetMessage().Contains(why));
+            var other = CompileLibraryFor(t).C!;
+            Assert.DoesNotContain("__MORPHOS__", other);
+            Assert.DoesNotContain("REG_A6", other);
         }
     }
 
@@ -294,7 +321,7 @@ int main(void)
     public void The_AROS_and_AmigaOS_4_library_C_keeps_each_openers_data_apart_on_the_host()
     {
         if (!HasGcc) return;
-        foreach (var t in new[] { Targets.Aros, Targets.Os4 })
+        foreach (var t in new[] { Targets.Aros, Targets.Os4, Targets.MorphOs })
         {
             var c = CompileLibraryFor(t).C!;
             // The same openers as the m68k C's host test, through the C entries every target's vectors use.
@@ -447,6 +474,146 @@ int main(void)
         Assert.Equal("13 vectors, id test.library 3.7 (25.11.2026)\nopens 2, own bases 1\n" +
                      "add 15 -15 12 even 1 name t len 5 made 49 49\n" +
                      "after close 1 (nil)\nexpunge while open (nil) delexp 1\nlast close 0x1234, in the list 0, blocks 0, pools 0\n", output);
+    }
+
+    /// <summary>
+    /// A stand-in for the few MorphOS headers the library's C includes, enough to run its MorphOS part on an x86-64 host (r14 is an
+    /// x86-64 register too): the structs it uses with the shim's own values, the emulated 68k registers as an array (pointer-sized here,
+    /// so a host pointer fits), MakeLibrary that puts the native functions' addresses below the base (the real one makes 68k jump
+    /// entries there), and exec's memory and pool calls on calloc, counted, so the test sees that every allocation is given back.
+    /// </summary>
+    private const string MorphOsShim = """
+#pragma once
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+typedef uint8_t UBYTE; typedef int8_t BYTE; typedef uint16_t UWORD; typedef uint32_t ULONG; typedef void *APTR; typedef uintptr_t BPTR;
+typedef const unsigned char *CONST_STRPTR;
+struct Node { struct Node *ln_Succ, *ln_Pred; UBYTE ln_Type; BYTE ln_Pri; char *ln_Name; };
+struct Library { struct Node lib_Node; UBYTE lib_Flags, lib_pad; UWORD lib_NegSize, lib_PosSize, lib_Version, lib_Revision; APTR lib_IdString; ULONG lib_Sum; UWORD lib_OpenCnt; };
+struct ExecBase { struct Library LibNode; };
+struct Resident { UWORD rt_MatchWord; struct Resident *rt_MatchTag; APTR rt_EndSkip; UBYTE rt_Flags, rt_Version, rt_Type; BYTE rt_Pri;
+                  char *rt_Name, *rt_IdString; APTR rt_Init; UWORD rt_Revision; void *rt_Tags; };
+#define RTC_MATCHWORD 0x4AFC
+#define RTF_EXTENDED (1 << 6)
+#define RTF_PPC (1 << 3)
+#define NT_LIBRARY 9
+#define LIBF_CHANGED (1 << 1)
+#define LIBF_SUMUSED (1 << 2)
+#define LIBF_DELEXP (1 << 3)
+#define MEMF_PUBLIC 1UL
+#define MEMF_CLEAR 0x10000UL
+#define CACRF_ClearI (1 << 3)
+#define CACRF_ClearD (1 << 11)
+#define FUNCARRAY_32BIT_NATIVE 0xfffefffe
+/* The caller's emulated 68k registers (MorphOS: the emulation handle in r2). */
+static struct { uintptr_t Dn[8], An[8]; } shim_regs;
+#define REG_D0 (shim_regs.Dn[0])
+#define REG_D1 (shim_regs.Dn[1])
+#define REG_A0 (shim_regs.An[0])
+#define REG_A1 (shim_regs.An[1])
+#define REG_A6 (shim_regs.An[6])
+/* The library's own memcpy and friends and its entry symbol are renamed here, so the host's stay in use. */
+#define memcpy es_shim_memcpy
+#define memmove es_shim_memmove
+#define memset es_shim_memset
+#define memcmp es_shim_memcmp
+#define __start es_shim_start
+static int shim_blocks, shim_pools, shim_cache;
+static struct Node shim_list = { NULL, NULL, 0, 0, NULL };
+static inline APTR AllocMem(ULONG size, ULONG flags) { (void)flags; void *p = calloc(1, size); if (p != NULL) shim_blocks++; return p; }
+static inline void FreeMem(APTR p, ULONG size) { (void)size; if (p != NULL) { shim_blocks--; free(p); } }
+static inline void CopyMem(const void *s, void *d, ULONG n) { const char *a = (const char *)s; char *b = (char *)d; while (n--) *b++ = *a++; }
+static inline void CacheClearE(APTR a, ULONG n, ULONG caches) { (void)a; (void)n; if (caches == (CACRF_ClearI | CACRF_ClearD)) shim_cache++; }
+static inline void Remove(struct Node *n) { if (n->ln_Pred != NULL) n->ln_Pred->ln_Succ = n->ln_Succ; if (n->ln_Succ != NULL) n->ln_Succ->ln_Pred = n->ln_Pred; n->ln_Succ = n->ln_Pred = NULL; }
+static inline void AddLibrary(struct Library *l) { l->lib_Node.ln_Pred = &shim_list; l->lib_Node.ln_Succ = shim_list.ln_Succ; shim_list.ln_Succ = &l->lib_Node; }
+static inline struct Library *MakeLibrary(APTR funcs, APTR structInit, APTR init, ULONG size, ULONG seglist)
+{
+    (void)structInit; (void)init; (void)seglist;
+    void **v = (void **)funcs;
+    if ((uintptr_t)v[0] != FUNCARRAY_32BIT_NATIVE) return NULL;
+    int n = 0;
+    while (v[n + 1] != (void *)-1) n++;
+    ULONG neg = ((ULONG)n * sizeof(void *) + 7) & ~7u;
+    char *mem = (char *)AllocMem(neg + size, MEMF_PUBLIC | MEMF_CLEAR);
+    struct Library *lib = (struct Library *)(mem + neg);
+    for (int i = 0; i < n; i++) ((void **)lib)[-(i + 1)] = v[i + 1];
+    lib->lib_NegSize = (UWORD)neg;
+    lib->lib_PosSize = (UWORD)size;
+    return lib;
+}
+struct shim_block { struct shim_block *next; };
+struct shim_pool { struct shim_block *blocks; };
+static inline APTR CreatePool(ULONG flags, ULONG puddle, ULONG thresh) { (void)flags; (void)puddle; (void)thresh; shim_pools++; return calloc(1, sizeof(struct shim_pool)); }
+static inline APTR AllocPooled(APTR pool, ULONG size)
+{ struct shim_block *b = (struct shim_block *)calloc(1, 16 + size); if (b == NULL) return NULL; b->next = ((struct shim_pool *)pool)->blocks; ((struct shim_pool *)pool)->blocks = b; return (char *)b + 16; }
+static inline void FreePooled(APTR pool, APTR mem, ULONG size) { (void)pool; (void)mem; (void)size; /* freed with the pool */ }
+static inline void DeletePool(APTR pool)
+{ struct shim_block *b = ((struct shim_pool *)pool)->blocks; while (b != NULL) { struct shim_block *n = b->next; free(b); b = n; } free(pool); shim_pools--; }
+static inline void Alert(ULONG n) { (void)n; abort(); }
+static inline ULONG Wait(ULONG s) { (void)s; abort(); }
+static inline struct Library *OpenLibrary(CONST_STRPTR name, ULONG v) { (void)name; (void)v; return NULL; }
+static inline void CloseLibrary(struct Library *l) { (void)l; }
+""";
+
+    [Fact]
+    public void The_MorphOS_library_works_through_its_vectors_with_the_emulated_registers()
+    {
+        // The MorphOS functions on a host x86-64: a global register variable (r14) needs gcc, and r14 x86-64.
+        if (!HasGcc || Cc.Contains("clang", StringComparison.Ordinal) || !OperatingSystem.IsLinux()
+            || System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture != System.Runtime.InteropServices.Architecture.X64) return;
+        var c = "#define __MORPHOS__ 1\n" + CompileLibraryFor(Targets.MorphOs).C!;
+        const string main = @"
+#include <stdio.h>
+#define VEC(lib, n) (((uintptr_t (**)(void))(lib))[-(n)])
+/* A call as exec and the emulation make it: the base in a6, the arguments in the .fd file's registers, then the vector. */
+static uintptr_t call(struct Library *lib, int n) { REG_A6 = (uintptr_t)lib; return VEC(lib, n)(); }
+int main(void)
+{
+    /* What InitResident does with an RTF_PPC Resident (no RTF_AUTOINIT): the init function, which makes and adds the base. */
+    struct Resident *res = &es_lib_romtag;
+    if (res->rt_MatchWord != RTC_MATCHWORD || res->rt_MatchTag != res || res->rt_Flags != (RTF_PPC | RTF_EXTENDED) || res->rt_Type != NT_LIBRARY
+        || res->rt_Version != 3 || res->rt_Revision != 7) return 2;
+    struct Library *base = ((struct Library *(*)(struct Library *, BPTR, struct ExecBase *))res->rt_Init)(NULL, (BPTR)0x1234, NULL);
+    if (base == NULL || strcmp(base->lib_Node.ln_Name, ""test.library"") != 0 || shim_list.ln_Succ != &base->lib_Node) return 3;
+    printf(""id %s"", (const char *)base->lib_IdString);
+
+    /* Two openers (vector 1, Open), each a copy of the base with its own data, 8-byte aligned; the functions from vector 5 on. */
+    REG_D0 = 3;
+    struct Library *a = (struct Library *)call(base, 1);
+    REG_D0 = 3;
+    struct Library *b = (struct Library *)call(base, 1);
+    printf(""opens %d, own bases %d, aligned %d, cache %d\n"", base->lib_OpenCnt, a != b && a != base,
+           (uintptr_t)ES_LIB_DATA(a) % 8 == 0, shim_cache);
+    REG_D0 = 5; int a1 = (int)call(a, 5);
+    REG_D0 = (uintptr_t)(uint32_t)-30; int a2 = (int)call(a, 5);
+    REG_D0 = 2; int b1 = (int)call(b, 5);
+    REG_D0 = 4; int even = (int)call(b, 9);
+    const char *name = (const char *)call(a, 10);
+    REG_A0 = (uintptr_t)""amiga""; int len = (int)call(a, 11);
+    printf(""add %d %d %d even %d name %s len %d made %d %d\n"", a1, a2, b1, even, name, len, (int)call(a, 12), (int)call(b, 12));
+
+    /* Close a (vector 2); an expunge (vector 3) while b is open only marks it; b's close leaves it marked (MorphOS: the next flush
+       expunges it), and the flush's expunge gives the segment list back with everything freed. */
+    BPTR seg = (BPTR)call(a, 2);
+    printf(""after close %d %lx\n"", base->lib_OpenCnt, (unsigned long)seg);
+    seg = (BPTR)call(base, 3);
+    printf(""expunge while open %lx delexp %d\n"", (unsigned long)seg, (base->lib_Flags & LIBF_DELEXP) != 0);
+    seg = (BPTR)call(b, 2);
+    printf(""last close %lx, count %d, in the list %d\n"", (unsigned long)seg, base->lib_OpenCnt, shim_list.ln_Succ == &base->lib_Node);
+    seg = (BPTR)call(base, 3);
+    printf(""flush %lx, in the list %d, blocks %d, pools %d\n"", (unsigned long)seg, shim_list.ln_Succ != NULL, shim_blocks, shim_pools);
+    return 0;
+}
+";
+        var headers = new Dictionary<string, string> { ["exec/types.h"] = MorphOsShim };
+        foreach (var h in new[] { "exec/libraries.h", "exec/execbase.h", "exec/memory.h", "exec/nodes.h", "exec/resident.h", "emul/emulregs.h", "proto/exec.h" })
+            headers[h] = "#pragma once\n#include <exec/types.h>\n";
+        var (code, output) = RunWithHostGcc(c + main, headers);
+        Assert.True(code == 0, output);
+        Assert.Equal("id test.library 3.7 (25.11.2026)\nopens 2, own bases 1, aligned 1, cache 2\n" +
+                     "add 15 -15 12 even 1 name t len 5 made 49 49\n" +
+                     "after close 1 0\nexpunge while open 0 delexp 1\nlast close 0, count 0, in the list 1\nflush 1234, in the list 0, blocks 0, pools 0\n", output);
     }
 
     /// <summary>
@@ -725,9 +892,18 @@ public static unsafe class P
         Assert.True(os4.Success, string.Join("\n", os4.Diagnostics));
         Assert.Contains("return (int32_t)((es_fn)es_v[5])(b, (uintptr_t)(x));", os4.C);
         Assert.Contains("#include <exec/interfaces.h>", os4.C);
-        var morphos = EsCompiler.Compile(new[] { new SourceFile("p.cs", Src("[LibraryCall(-30, \"d0\")] static extern int F(void* b, int x);")) },
+        // MorphOS: the arguments in the emulated 68k registers, the base in a6, then EmulCallDirectOS with the vector offset.
+        var morphos = EsCompiler.Compile(new[] { new SourceFile("p.cs", Src("[LibraryCall(-42, \"a1,d3\")] static extern int F(void* b, byte* p, int x);").Replace("F(null, 1)", "F(null, null, 1)")) },
             new CompileOptions { Defines = Targets.MorphOs.Defines, TargetName = "morphos" });
-        Assert.Contains("ES0099", Errors(morphos));
+        Assert.True(morphos.Success, string.Join("\n", morphos.Diagnostics));
+        var mc = morphos.C!.Replace("\r\n", "\n");
+        Assert.Contains("#include <emul/emulregs.h>", mc);
+        Assert.Contains("    REG_A1 = (ULONG)(uintptr_t)(p);\n    REG_D3 = (ULONG)(uintptr_t)(x);\n    REG_A6 = (ULONG)(uintptr_t)b;\n" +
+                        "    return (int32_t)(*MyEmulHandle->EmulCallDirectOS)(-42);\n", mc);
+        // sdl has no shared libraries: a [LibraryCall] there is ES0099 (its bindings call the library's code instead).
+        var sdl = EsCompiler.Compile(new[] { new SourceFile("p.cs", Src("[LibraryCall(-30, \"d0\")] static extern int F(void* b, int x);")) },
+            new CompileOptions { Defines = Targets.Sdl.Defines, TargetName = "sdl" });
+        Assert.Contains("ES0099", Errors(sdl));
     }
 
     [Fact]
@@ -1017,12 +1193,12 @@ public class AmigaLibraryCliTests
             Assert.Contains("es_lib_romtag", File.ReadAllText(Path.Combine(lib, "amigalib.c")));
             text = InProcess(() => ESharp.Cli.Program.Build(new[] { Path.Combine(Samples, "amigalib"), "--target", "sdl", "--emit-only", "-o", lib }, out _), out exit);
             Assert.NotEqual(0, exit);
-            Assert.Contains("builds for --target m68k, aros, aros-i386 and os4, not sdl", text);
-            foreach (var t in new[] { "aros", "aros-i386", "os4" })
+            Assert.Contains("builds for --target m68k, aros, aros-i386, os4 and morphos, not sdl", text);
+            foreach (var t in new[] { "aros", "aros-i386", "os4", "morphos" })
             {
                 text = InProcess(() => ESharp.Cli.Program.Build(new[] { Path.Combine(Samples, "amigalib"), "--target", t, "--emit-only", "-o", Path.Combine(work, "lib-" + t) }, out _), out exit);
                 Assert.True(exit == 0, text);
-                Assert.Contains("static const struct Resident es_lib_romtag", File.ReadAllText(Path.Combine(work, "lib-" + t, "amigalib.c")));
+                Assert.Contains(t == "morphos" ? "static struct Resident es_lib_romtag" : "static const struct Resident es_lib_romtag", File.ReadAllText(Path.Combine(work, "lib-" + t, "amigalib.c")));
             }
 
             var m68k = Path.Combine(work, "m68k");
@@ -1059,9 +1235,13 @@ public class AmigaLibraryCliTests
             c = File.ReadAllText(Path.Combine(work, "os4", "amigalibdemo.c"));
             Assert.Contains("((es_fn)es_v[8])(libraryBase, (uintptr_t)(step))", c);
             Assert.Contains("es_lib_open_main", c);
+            // MorphOS: the emulated registers and EmulCallDirectOS with the vector offset; the library's code is in the .library.
             text = InProcess(() => ESharp.Cli.Program.Build(new[] { Path.Combine(Samples, "amigalibdemo"), "--target", "morphos", "--emit-only", "-o", Path.Combine(work, "morphos") }, out _), out exit);
-            Assert.NotEqual(0, exit);
-            Assert.Contains("not morphos so far", text);
+            Assert.True(exit == 0, text);
+            c = File.ReadAllText(Path.Combine(work, "morphos", "amigalibdemo.c")).Replace("\r\n", "\n");
+            Assert.Contains("    REG_D0 = (ULONG)(uintptr_t)(step);\n    REG_A6 = (ULONG)(uintptr_t)libraryBase;\n    return (int32_t)(*MyEmulHandle->EmulCallDirectOS)(-54);", c);
+            Assert.Contains("|| defined(__MORPHOS__)", c);   // SharedLibrary.OpenCount reads exec's list
+            Assert.DoesNotContain("Es_AmigaLibSample_Counter_Add(int32_t step)", c);
         }
         finally { if (Directory.Exists(work)) Directory.Delete(work, true); }
     }
@@ -1094,6 +1274,126 @@ public class AmigaLibraryCliTests
             Assert.Equal(new byte[] { 0x70, 0xFF, 0x4E, 0x75, 0x4A, 0xFC }, bytes[code..(code + 6)]);
             var all = System.Text.Encoding.ASCII.GetString(bytes);
             Assert.Contains("$VER: amigalib.library 1.2 (25.11.2026)", all);
+        }
+        finally { if (Directory.Exists(work)) Directory.Delete(work, true); }
+    }
+    /// <summary>Runs a tool of the toolchain image on the files in <paramref name="dir"/>; its standard output.</summary>
+    private static string InImage(string dir, string image, params string[] tool)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo("docker") { RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var a in new[] { "run", "--rm", "-v", $"{dir}:/w", "-w", "/w", image }.Concat(tool)) psi.ArgumentList.Add(a);
+        using var p = System.Diagnostics.Process.Start(psi)!;
+        var output = p.StandardOutput.ReadToEnd();
+        var error = p.StandardError.ReadToEnd();
+        p.WaitForExit();
+        Assert.True(p.ExitCode == 0, string.Join(" ", tool) + ": " + error);
+        return output;
+    }
+
+    [AddrTests.DockerImageFact("esharp-amiga-toolchain")]
+    public void The_MorphOS_library_and_the_demo_build_in_the_image_with_nothing_undefined()
+    {
+        var work = Path.Combine(Path.GetTempPath(), "esharp-amigalib-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var lib = Path.Combine(work, "lib");
+            var text = InProcess(() => ESharp.Cli.Program.Build(new[] { Path.Combine(Samples, "amigalib"), "--target", "morphos", "--docker", "esharp-amiga-toolchain", "-o", lib }, out _), out var exit);
+            Assert.True(exit == 0, text);
+            Assert.DoesNotContain("warning:", text);
+            // A relocatable PowerPC ELF (MorphOS loads it as one) with no C library: nothing undefined, the loader's __abox__ mark (from
+            // gcc's link line), the entry symbol, the Resident in the data and the native vector table.
+            var symbols = InImage(lib, "esharp-amiga-toolchain", "ppc-morphos-nm", "amigalib.library");
+            Assert.DoesNotMatch(@"(?m)^\s+U ", symbols);
+            Assert.Matches(@"(?m)^00000001 A __abox__$", symbols);
+            Assert.Matches(@"(?m) T __start$", symbols);
+            Assert.Matches(@"(?m) d es_lib_romtag$", symbols);
+            Assert.Matches(@"(?m) r es_lib_vectors$", symbols);
+            Assert.Matches(@"(?m) B SysBase$", symbols);
+            Assert.Matches(@"(?m) B DOSBase$", symbols);   // the library's Pause calls dos.library, opened at its init
+            var header = InImage(lib, "esharp-amiga-toolchain", "ppc-morphos-readelf", "-h", "amigalib.library");
+            Assert.Contains("REL (Relocatable file)", header);
+            Assert.Contains("PowerPC", header);
+            // The data: the Resident starts with RTC_MATCHWORD; the vector table with FUNCARRAY_32BIT_NATIVE; and the $VER string.
+            var data = InImage(lib, "esharp-amiga-toolchain", "ppc-morphos-objdump", "-s", "-j", ".data", "-j", ".rodata", "amigalib.library");
+            Assert.Contains(" 4afc", data);
+            Assert.Contains("fffefffe", data);
+            Assert.Contains("$VER: amigalib.library 1.2 (25.11.2026)", System.Text.Encoding.ASCII.GetString(File.ReadAllBytes(Path.Combine(lib, "amigalib.library"))));
+
+            // The demo, with the library built and put next to it.
+            var demo = Path.Combine(work, "demo");
+            text = InProcess(() => ESharp.Cli.Program.Build(new[] { Path.Combine(Samples, "amigalibdemo"), "--target", "morphos", "--docker", "esharp-amiga-toolchain", "-o", demo }, out _), out exit);
+            Assert.True(exit == 0, text);
+            Assert.True(File.Exists(Path.Combine(demo, "amigalib.library")));
+            Assert.DoesNotMatch(@"(?m)^\s+U ", InImage(demo, "esharp-amiga-toolchain", "ppc-morphos-nm", "amigalibdemo"));
+        }
+        finally { if (Directory.Exists(work)) Directory.Delete(work, true); }
+    }
+
+    [MorphOsVmTests.MorphOsVmFact]
+    public void An_E_sharp_library_gives_its_memory_back_in_the_morphos_vm()
+    {
+        // A program that prints only at the end, so that nothing it writes (the runner's output file is in RAM:) moves the free memory
+        // between the measurements: three cycles of two openers and a memory flush, then a delayed expunge, each back to the same free memory.
+        const string program = @"using ESharp;
+using ESharp.Platform;
+using AmigaLibSample;
+
+public static unsafe class P
+{
+    [EntryPoint]
+    public static int Main()
+    {
+        var warm = AmigalibLibrary.Open(1);
+        warm.Close();
+        AmigalibLibrary.FlushUnused();
+        nuint before = Exec.AvailMem(0);
+        bool cycles = true;
+        for (int i = 0; i < 3; i++)
+        {
+            var a = AmigalibLibrary.Open(1);
+            var b = AmigalibLibrary.Open(1);
+            cycles = cycles && a.IsOpen && b.IsOpen && a.Add(5) == 105 && b.Value() == 100 && a.Recent(0) == 105;
+            a.Close();
+            b.Close();
+            AmigalibLibrary.FlushUnused();
+            cycles = cycles && AmigalibLibrary.OpenCount() == -1;
+        }
+        nuint afterCycles = Exec.AvailMem(0);
+        var held = AmigalibLibrary.Open(1);
+        bool asked = AmigalibLibrary.ExpungeWhenClosed();
+        held.Close();
+        int marked = AmigalibLibrary.OpenCount();
+        AmigalibLibrary.FlushUnused();
+        int gone = AmigalibLibrary.OpenCount();
+        nuint afterDelayed = Exec.AvailMem(0);
+        Dos.PutStr(cycles ? ""ok three cycles of two openers\n"" : ""FAIL three cycles of two openers\n"");
+        Dos.PutStr(afterCycles == before ? ""ok all memory back after the cycles\n"" : ""FAIL all memory back after the cycles\n"");
+        Dos.PutStr(asked && marked == 0 && gone == -1 ? ""ok the delayed expunge at the next flush\n"" : ""FAIL the delayed expunge at the next flush\n"");
+        Dos.PutStr(afterDelayed == before ? ""ok all memory back after the delayed expunge\n"" : ""FAIL all memory back after the delayed expunge\n"");
+        Dos.PutStr(""free "");
+        Dos.PutInt((int)before);
+        Dos.PutStr("" "");
+        Dos.PutInt((int)afterCycles);
+        Dos.PutStr("" "");
+        Dos.PutInt((int)afterDelayed);
+        Dos.PutStr(""\n"");
+        return 0;
+    }
+}
+";
+        var work = Path.Combine(Path.GetTempPath(), "esharp-amigalib-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var dir = Path.Combine(work, "memcheck");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "Program.cs"), program);
+            File.WriteAllText(Path.Combine(dir, "esharp.include"), Path.Combine(Samples, "amigalib") + "\n");
+            var text = InProcess(() => ESharp.Cli.Program.Build(new[] { dir, "--target", "morphos", "--docker", "esharp-amiga-toolchain", "-o", Path.Combine(work, "out") }, out _), out var exit);
+            Assert.True(exit == 0, text);
+            var (code, output) = ESharp.Cli.MorphOsVm.Run(Path.Combine(work, "out", "memcheck"), TimeSpan.FromSeconds(150), "esharp-amiga-toolchain", null, echo: false);
+            Assert.True(code == 0, output);
+            Assert.Contains("ok three cycles of two openers\nok all memory back after the cycles\nok the delayed expunge at the next flush\n" +
+                            "ok all memory back after the delayed expunge\n", output.Replace("\r\n", "\n"));
         }
         finally { if (Directory.Exists(work)) Directory.Delete(work, true); }
     }

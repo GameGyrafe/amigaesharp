@@ -136,15 +136,13 @@ public static class AmigaLibraries
     }
 
     /// <summary>
-    /// Why a .library cannot be built for the target these symbols define, or null: m68k (AmigaOS 3.x), AROS (x86-64 and i386) and AmigaOS 4 build one,
-    /// and so does a build for no target (the host tests compile its C).
+    /// Why a .library cannot be built for the target these symbols define, or null: m68k (AmigaOS 3.x), AROS (x86-64 and i386), AmigaOS 4 and
+    /// MorphOS build one, and so does a build for no target (the host tests compile its C).
     /// </summary>
     public static string? TargetProblem(IReadOnlyCollection<string> defines)
     {
         if (defines.Contains("SDL"))
             return "sdl has no shared libraries; a program that names the library's folder in esharp.include compiles the library's code in on sdl";
-        if (defines.Contains("MORPHOS"))
-            return "a MorphOS .library is not done yet (m68k, AROS x86-64, AROS i386 and AmigaOS 4 are)";
         return null;
     }
 

@@ -934,7 +934,9 @@ internal sealed partial class CEmitter
         if (_natives.Contains("es_lib_open_count") || _natives.Contains("es_lib_expunge_when_closed"))
         {
             // SharedLibrary.OpenCount (the bindings of E# .library files): the open count of a library in exec's list, -1 when it is not loaded.
-            result.AppendLine("#if defined(__mc68000__) || defined(__AROS__) || defined(__amigaos4__)");
+            // MorphOS: exec's list through struct ExecBase, as on m68k (the guard names MorphOS only in a MorphOS build, so the C of the
+            // other targets stays as it was).
+            result.AppendLine("#if defined(__mc68000__) || defined(__AROS__) || defined(__amigaos4__)" + (IsDefined("MORPHOS") ? " || defined(__MORPHOS__)" : ""));
             result.AppendLine("#include <proto/exec.h>");
             result.AppendLine("#include <exec/execbase.h>");
             // exec's library list. AROS: found from exec's own node in it (the list's header ends the ln_Pred chain), not through

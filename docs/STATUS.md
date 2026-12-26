@@ -10,6 +10,72 @@ The minimum system is now an **Amiga 1200: 68020, AGA, 2 MB chip RAM, Kickstart 
 - **Kept on purpose:** `HasAga()` and `HasRtg()` with their fallbacks. A classic A1200 always has AGA, but PowerPC, RTG-only and AROS targets may not, so the checks stay as the portable way to ask. **Not yet done:** using 68020 instructions deliberately and AROS (a new target, untested).
 - Verified after the change: all 17 samples built with `-m68020` and run on Kickstart 3.1 (A1200) in FS-UAE: 300 `ok` lines, no `FAIL` (the script shows only the last 25 lines of each sample, so long ones are truncated), 136 unit tests pass. Not verified: PowerPC, real hardware, a 68000/Kickstart 2.04 run (no longer supported).
 
+## MorphOS shared libraries: `.library` from E# for `--target morphos` (issue #182, step 4)
+
+An `EsOutputType` `AmigaLibrary` project now builds for `--target morphos` (it was ES0134): `esharp build samples/amigalib --target
+morphos --docker esharp-amiga-toolchain` writes `obj/morphos/amigalib.library`, the same `.fd` file and the same C# binding as for
+the other targets, and samples/amigalibdemo calls it in the MorphOS VM. The facts come from the toolchain image's ppc-morphos
+headers (read in place, nothing copied) and from runs in the VM.
+
+- **The library form, and why.** MorphOS runs 68k code in its emulation; a library's jump table serves 68k and PowerPC callers alike,
+  and each vector tells the emulation whether its function is 68k code or native PowerPC code. The functions of an E# library are
+  native PowerPC functions of the plain kind (the vector table starts with `FUNCARRAY_32BIT_NATIVE`): no C parameters, the base and the
+  arguments read from the caller's emulated 68k registers (`REG_A6`, `REG_D0`, ... through the emulation handle), the result in
+  `r3`, which becomes the caller's d0. So the registers of the `.fd` file are the real interface on MorphOS too, the jump table is
+  the usual one, and a 68k program could call the library (not tried). Not chosen: `FUNCARRAY_32BIT_SYSTEMV` entries (the arguments
+  as in an ordinary PowerPC C call), which 68k code cannot call and which would need its own call path in the binding.
+- **The file.** A relocatable PowerPC ELF without a C library: `__start` returns -1, a C `struct Resident` with `RTF_PPC |
+  RTF_EXTENDED`, and an init function (PowerPC; it gets the segment list and SysBase) that makes the base itself with MakeLibrary
+  from the vector table and adds it with AddLibrary. Open, close, expunge and every entry read `REG_A6` and their arguments first:
+  every system call they make sets the same emulated registers. `es_d` is r14 (gcc for ppc-morphos uses r13 for small data; this C
+  has none, only absolute relocations, checked in the built file). Each opener gets a copy of the base and jump table with its data
+  block after it, placed so that the block is 8-byte aligned, and `CacheClearE` over the copy (`CacheClearU` from PowerPC code makes
+  MorphOS print "CacheClearU: called from PPC code!" in the debug output, seen in the VM).
+- **The program side.** A `[LibraryCall]` on MorphOS sets the emulated registers from the arguments, `REG_A6` to the opener's base,
+  and calls the vector through the emulation (`EmulCallDirectOS` with the negative offset), as the SDK's inline macros call a
+  library from PowerPC code. `SharedLibrary.OpenCount` reads exec's list as on m68k.
+- **Expunge: at the next memory flush, not at the last close.** When the library removes its own base from exec's list (`Remove`)
+  and frees it at the last close of a library with a pending expunge, MorphOS 3.21 still found it by name afterwards (a C test in the
+  VM: the node unlinked, FindName found it) and the next OpenLibrary crashed (an "Exception 3 in Emulation" alert). When exec itself
+  calls Expunge at a memory flush and gets the segment list back, it is cleaned up properly: four rounds of two openers, close and
+  flush gave the same free memory each time. So on MorphOS the last Close leaves the library marked (`LIBF_DELEXP`) and the next
+  memory flush (`FlushUnused`, or any allocation exec cannot satisfy otherwise) expunges it. samples/amigalibdemo checks it that way
+  on MorphOS ("still in memory and marked after the last close", "expunged at the next memory flush").
+- **Runner.** `MorphOsVm.Run` puts every `.library` next to the program into the CD's `Libs` drawer, and `autorun` adds
+  `ESTEST:Libs` to `LIBS:`.
+
+**Verified (2026-12-26):**
+- `esharp test samples/amigalibdemo --target morphos --docker esharp-amiga-toolchain` in the MorphOS 3.21 VM (`ESHARP_MORPHOS_VM`,
+  `ESHARP_QEMU_DATA`), three runs: host 32 ok, 0 FAIL, 6 skipped; MorphOS 35 ok, 0 FAIL, 3 skipped, return code 0, "Host and MorphOS
+  agree on every check", TEST PASSED. The second process ran at the same time (the first made 100 to 1300 calls while the second
+  made 20000). Skipped on MorphOS: "expunged at the last close" (see above; the two flush checks run instead) and the two exact
+  free-memory checks ("all memory back after the expunge", "all memory back after a delayed expunge"): in every run the free memory
+  was 1072 bytes lower, which is the run's output file in `RAM:` growing between the measurements (the runner appends the program's
+  output there). Skipped on the host: those flush checks and the Amiga-only memory and process checks, as before.
+- `AmigaLibraryCliTests.An_E_sharp_library_gives_its_memory_back_in_the_morphos_vm` (with `ESHARP_MORPHOS_VM_TESTS=1`): a program that
+  prints only at the end, three rounds of two openers and a flush, then a delayed expunge: the free memory is the same as before, to
+  the byte, after both; passed twice.
+- Unit tests: `The_MorphOS_library_C_has_a_PPC_Resident_native_functions_and_r14_for_the_openers_data` (the C's structure),
+  `The_MorphOS_library_works_through_its_vectors_with_the_emulated_registers` (the MorphOS part of the C built with the host gcc on
+  x86-64 against a stand-in of the headers it includes, with the emulated registers as an array: the Resident's fields, init, two
+  openers each with its own data block, 8-byte aligned, every function through its vector, close, an expunge while open only marks
+  it, the last close leaves it in the list, the flush's expunge gives the segment list back with every block and pool freed), the
+  `[LibraryCall]` C for MorphOS, the host-gcc openers test for the MorphOS C,
+  `The_MorphOS_library_and_the_demo_build_in_the_image_with_nothing_undefined` (with esharp-amiga-toolchain: `ppc-morphos-nm` shows
+  nothing undefined, `__abox__`, `__start`, the Resident and the vector table; the RTC_MATCHWORD and `FUNCARRAY_32BIT_NATIVE` in the
+  data; `$VER`), `AmigaLibraryCliTests` builds the demo for morphos (emit-only) and checks the call, and `MorphOsVmTests` the
+  `Assign LIBS:` line.
+- The other targets are unchanged: `build --emit-only` of amigalib, amigalibdemo, hello, language, closures and iff for m68k, os4,
+  aros and aros-i386 (and those programs for sdl) gives the same C as main, apart from the `#line` numbers of the demo (its source
+  changed) and, on sdl, the demo's two new skip lines. `esharp test samples/amigalibdemo --target m68k --model A1200 --kickstart <rom>`
+  (Kickstart 3.1, 40.069): host 32 ok, 6 skipped; Amiga 36 ok, 0 FAIL, return code 0, they agree; `--target sdl --docker esharp-sdl`:
+  32 ok, 6 skipped on both, they agree.
+- `dotnet test`: 1059 tests, 1055 passed, 4 skipped (the SDK-backed BindGen test and the three VM tests that need `ESHARP_OS4_VM`/`ESHARP_MORPHOS_VM_TESTS`), 0 failed.
+
+**Not verified:** a 68k program calling the MorphOS library (it should work through the same jump table; not tried), MorphOS on real
+hardware, callers that are not E# programs, a library with `[LibraryBase]` classes or graphics or intuition calls on MorphOS, and
+why MorphOS still finds a base that the library removed itself (the work-around above does not need it).
+
 ## MorphOS runner: `esharp run/test --target morphos` in a QEMU pegasos2 VM (issue #182, step 2)
 
 The morphos target now runs, unattended, in a MorphOS 3.21 VM in QEMU 10.2 (`-M pegasos2`, QEMU's own Virtual Open Firmware
@@ -82,7 +148,7 @@ which shares its lock, stale-pid, CD and helper-build code):
   that the run ends at the timeout); the tablet stretch on screens other than 1920x1080 and 320x200; drags (`down`/`rel`/`up`)
   on MorphOS; the other samples (sound, MUI, BOOPSI, requesters, fonts, joystick, timing, interrupts, rtg, aga, screen,
   rummy, wbstart, packages); `--toolchain` with a local `ppc-morphos-gcc` for the helper; real MorphOS hardware. A MorphOS
-  `.library` is still refused (ES0134); it is the next step of #182.
+  `.library` was refused (ES0134) when this was written; it builds since step 4, see "MorphOS shared libraries".
 
 ## Amiga shared libraries from E# (issue #154, part 3)
 
@@ -91,10 +157,8 @@ A project with `EsOutputType` `AmigaLibrary` builds an AmigaOS shared library: `
 it through the binding. Each opener has its own copy of the library's E# data (the maintainer's decision). How to use it:
 docs/GUIDE.md, "Amiga shared libraries (.library)"; how it is built: docs/ARCHITECTURE.md, "Amiga shared libraries". m68k AmigaOS 3.x
 first (below), then AROS x86-64 and AmigaOS 4 (2026-11-27, see "AROS x86-64 and AmigaOS 4" further down), then per-opener data on
-sdl and AROS i386 (2026-11-27, see "Per-opener data on sdl, and AROS i386"). MorphOS is not done (ES0134 for a library build for
-MorphOS, and for sdl, which has no shared libraries; no invalid output): when this was written there was no MorphOS system or
-emulator here to run one on (a MorphOS VM runs programs since #182, see "MorphOS runner"; the library is its next step), and
-the issue's plan named m68k, AROS and AmigaOS 4 only.
+sdl and AROS i386 (2026-11-27, see "Per-opener data on sdl, and AROS i386"), then MorphOS (2026-12-26, see "MorphOS shared
+libraries"; until then ES0134). A library build for sdl, which has no shared libraries, is ES0134 (no invalid output).
 
 - **Exported functions:** public static methods marked `[LibraryFunction]` (new attribute), plain values only (integers up to 32 bits,
   `bool`, `string`, pointers to numbers, void, pointers and structs of fields); anything else is ES0130-ES0133 or ES0135. Vectors in
@@ -189,7 +253,7 @@ the issue's plan named m68k, AROS and AmigaOS 4 only.
     Kickstart 3.1 (40.069), A1200, host 32 ok + 4 skipped, Amiga 36 ok, 0 FAIL, "Host and Amiga agree"; the m68k library's C, the
     `.library`, the `.fd`, the binding and the demo's executable are byte for byte what main builds.
   - `dotnet test`: 861 passed, 2 skipped (the SDK-backed BindGen test and the OS4 VM test), 0 failed.
-  - Tests: `AmigaLibraryTests` builds the library for every target (ES0134 with the reason for aros-i386 (built since, see below), morphos and sdl, and no C),
+  - Tests: `AmigaLibraryTests` builds the library for every target (ES0134 with the reason for aros-i386 (built since, see below), morphos (built since, see "MorphOS shared libraries") and sdl, and no C),
     checks the AROS and AmigaOS 4 C (Resident, AROS_LH entries and LVOs, the interfaces and their tags, r15 and r14), runs the AROS and
     AmigaOS 4 library C's openers with the host gcc, and runs the AROS part itself on the x86-64 host against a stand-in of the few AROS
     headers it includes (gcc on Linux x86-64 only: a global register variable needs gcc): what InitResident does with the Resident
@@ -201,7 +265,7 @@ the issue's plan named m68k, AROS and AmigaOS 4 only.
   - **Not verified on AROS and AmigaOS 4:** a library that calls graphics or intuition (only dos was used), `[LibraryBase]` classes in
     a library, callers that are not E# programs, `esharp addr` on library code, native AROS (not hosted) and real AmigaOS 4 hardware,
     AmigaOS 4 versions other than the VM's, and whether AmigaOS 4 unloads the segment list our last Close returns (the free memory
-    could not be compared exactly there). On MorphOS a library is not built (ES0134); AROS i386: see the next point.
+    could not be compared exactly there). On MorphOS a library was not built then (ES0134; built since, see "MorphOS shared libraries"); AROS i386: see the next point.
 - **Per-opener data on sdl, and AROS i386 (2026-11-27):**
   - **sdl:** the game compiles the library's code in (as before), and now each `Open` gets its own copy of the static fields,
     properties and events of the library's types. The binding's struct carries a new attribute, `[LibraryBinding(name, types)]`
@@ -252,7 +316,7 @@ the issue's plan named m68k, AROS and AmigaOS 4 only.
     while another opener stays open, a third opener starting fresh, every opener's objects freed by its Close);
     `The_AROS_i386_library_C_is_the_AROS_library_with_esi_for_the_openers_data` (the i386 C is the x86-64 C apart from the guard and
     the register); `AmigaLibraryCliTests` builds the library and the demo for aros-i386 and checks the sdl demo's per-opener C.
-- **Not verified:** MorphOS libraries (not built: ES0134), callers that are not E# programs (C or assembler with the `.fd` file: not tried; no C header or proto file is written), real hardware,
+- **Not verified:** MorphOS libraries (done since: see "MorphOS shared libraries"), callers that are not E# programs (C or assembler with the `.fd` file: not tried; no C header or proto file is written), real hardware,
   `esharp addr` on library code, a library with `[LibraryBase]` classes (bases per opener) or with graphics or intuition calls in the
   emulator, very large per-opener data, and the hardware test pack (the demo is not in it).
 
@@ -2311,11 +2375,11 @@ Open work as of 2026-11-14 (the GitHub issues are the live list; the v1 tracker 
 - **Windows (#11):** CI now runs a `windows` job (windows-latest, PR head): `dotnet test` (439 passed, 2 skipped, 0 failed; the runner has a MinGW gcc, so the generated-C tests run there and only the Docker/VM/SDK-dependent tests skip), emit-only builds of `samples/hello` and `samples/cards`, `esharp test samples/linq`, a clean `git status` afterwards, and a package round trip against the PR's own packages (`dotnet pack`, install the tool from the folder into a tool path, a nuget.config with the local feed, version and PackageReference checked, NU1603 fails the step, `esharp new`, `dotnet run`, `esharp test`, `esharp build --emit-only`). A `.gitattributes` keeps the working tree LF (the runner has `core.autocrlf=true`), and the native test output is read CRLF-tolerant. Still needs a person on a real Windows machine: Docker Desktop with `--docker` builds, FS-UAE for Windows, VS Code, and Windows with a different (or no) C compiler. `tools/aros-hosted` is Linux-only. macOS was checked, see "VS Code support".
 - **Bindings (#19, #40):** GadTools wrappers (v1), the BOOPSI core with hooks (#40 part 1, see "BOOPSI core and hooks") and the MUI wrappers on it (#40 part 2, see "MUI wrappers") are done. MUI custom classes (#93, see "MUI custom classes") are done too. Open: ReAction (last, if at all).
 - **Display design (not implemented):** [design/DISPLAY.md](design/DISPLAY.md) proposes logical coordinates with an integer scale, mode choice that follows the Workbench's monitor family (MODE option, asl screen-mode requester), 256 colours with a shared palette, a gradient pen (copper on AGA), window mode on the Workbench and multi-scale art. Nothing in it is built or verified yet; it waits for the maintainer's approval.
-- **v2:** AROS i386 (#4: toolchain, target and hosted runs done, see "AROS i386"; the MUI crashes on hosted i386 were an AROS bug, worked around (#105); open: native pc-i386), E# library source packages on NuGet (#31: parts 1 to 4 done, see "E# library packages, part 1", "part 2: assets in packages", "part 3: C files and headers in packages" and "part 4: classes derived from package classes"; the `AmigaESharp.*` id prefix is reserved on nuget.org for the maintainer's account since 2026-11-24, so #31 is done; the library project template `esharp new --library` is done, see "Library project template"; the later pieces from its proposal are in #154: precompiled per-target binaries are done, see "Precompiled per-target libraries in E# packages"; the `.library` for m68k, AROS x86-64 and i386, and AmigaOS 4 is done, with per-opener data on sdl, see "Amiga shared libraries from E#"; a MorphOS library is not done (ES0134); with the MorphOS VM runner of #182 it is the next step), user classes deriving from platform classes (#42: done for `GtWindow`, see "Classes derived from platform classes"). Capturing lambdas stored in fields and events (#41): done (PR #83), see "Heap closures and events".
+- **v2:** AROS i386 (#4: toolchain, target and hosted runs done, see "AROS i386"; the MUI crashes on hosted i386 were an AROS bug, worked around (#105); open: native pc-i386), E# library source packages on NuGet (#31: parts 1 to 4 done, see "E# library packages, part 1", "part 2: assets in packages", "part 3: C files and headers in packages" and "part 4: classes derived from package classes"; the `AmigaESharp.*` id prefix is reserved on nuget.org for the maintainer's account since 2026-11-24, so #31 is done; the library project template `esharp new --library` is done, see "Library project template"; the later pieces from its proposal are in #154: precompiled per-target binaries are done, see "Precompiled per-target libraries in E# packages"; the `.library` for m68k, AROS x86-64 and i386, AmigaOS 4 and MorphOS is done, with per-opener data on sdl, see "Amiga shared libraries from E#" and "MorphOS shared libraries"), user classes deriving from platform classes (#42: done for `GtWindow`, see "Classes derived from platform classes"). Capturing lambdas stored in fields and events (#41): done (PR #83), see "Heap closures and events".
 - **Local toolchains (#122):** part 1 done (configuration, `esharp doctor`, VS Code tasks, a local m68k build in CI; see
   "Local toolchains, part 1"). Open: macOS and Windows by hand, and whether os4, morphos and AROS get a local route
   ([design/TOOLCHAINS.md](design/TOOLCHAINS.md) has the options; the maintainer picks).
-- Smaller follow-ups: the MorphOS pixel read-back failures (issue #189) and a MorphOS `.library` (#182); OS4 sound on real hardware; the chip budget report only covers constant sizes ([MEMORY.md](MEMORY.md)).
+- Smaller follow-ups: the MorphOS pixel read-back failures (issue #189); OS4 sound on real hardware; the chip budget report only covers constant sizes ([MEMORY.md](MEMORY.md)).
 
 Done and no longer "next": the emulator side of the phase 1 gate (AROS replacement and Kickstart 3.1; 2.04 was also run, historically), the NuGet packages (on nuget.org since 0.1.1), the card demo and rummy, os4 runs in the VM, morphos runs in its VM (#182), the `sdl` target, hosted AROS runs, double buffering.
 

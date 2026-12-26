@@ -333,8 +333,8 @@ A project whose csproj sets `EsOutputType` to `AmigaLibrary` builds an AmigaOS s
 `esharp build` writes `obj/<target>/<name>.library`, its `.fd` file and a C# binding. An E# program opens it with OpenLibrary and
 calls it through the binding like any other Amiga library, and **each opener gets its own copy of the library's data**: two programs
 (or two OpenLibrary calls in one program) never see each other's static fields, objects or counters. Targets: m68k AmigaOS 3.x
-(`--target m68k`), AROS x86-64 (`--target aros`), AROS i386 (`--target aros-i386`) and AmigaOS 4 (`--target os4`); MorphOS stops with
-ES0134 (not done yet; since #182 a MorphOS VM runs programs, so a MorphOS library is the next step). On the host and sdl a program that uses the library compiles its code in, and each
+(`--target m68k`), AROS x86-64 (`--target aros`), AROS i386 (`--target aros-i386`), AmigaOS 4 (`--target os4`) and MorphOS
+(`--target morphos`, since #182). On the host and sdl a program that uses the library compiles its code in, and each
 opener still has its own data. `samples/amigalib` is a small library and `samples/amigalibdemo` a program that uses it.
 
 ```xml
@@ -397,7 +397,7 @@ esharp test samples/amigalibdemo --target os4 --docker esharp-amiga-toolchain   
   a.Close(); b.Close();
   int n = AmigalibLibrary.OpenCount();    // the open count in exec's library list, -1 when it is not loaded
   AmigalibLibrary.FlushUnused();          // asks exec to expunge libraries nobody has open
-  AmigalibLibrary.ExpungeWhenClosed();    // while it is open: it goes at its last Close (exec RemLibrary)
+  AmigalibLibrary.ExpungeWhenClosed();    // while it is open: it goes at its last Close (exec RemLibrary; MorphOS: at the next flush)
   ```
 
   The binding is a struct holding one opener's `Base`, with `Open`, `Close`, `IsOpen`, `OpenCount`, `FlushUnused`, `ExpungeWhenClosed`, the constants
@@ -411,8 +411,9 @@ esharp test samples/amigalibdemo --target os4 --docker esharp-amiga-toolchain   
   game as well, and each opener has its own copy of the library's data there too (see "Per-opener data on sdl" below). On **AROS**
   (x86-64 and i386) and **AmigaOS 4** the program calls the `.library` as on m68k (see the next point); `esharp test --target aros` or
   `aros-i386` copies it into the hosted AROS tree's `Libs` drawer, `esharp test` and `run --target os4` put it on the VM's CD in
-  `ESTEST:Libs`, which the run adds to `LIBS:`. `tools/aros-hosted/aros-hosted.sh` copies it too (in the image's fresh tree). A
-  `morphos` build of a program that uses an E# library stops with a message.
+  `ESTEST:Libs`, which the run adds to `LIBS:`. `tools/aros-hosted/aros-hosted.sh` copies it too (in the image's fresh tree). On
+  **MorphOS** `esharp test` and `run --target morphos` do the same as for os4: the library goes on the VM's CD in `ESTEST:Libs`, which
+  the run adds to `LIBS:`.
 - **AROS and AmigaOS 4.** The same project and the same binding build there; what differs is how the library is called.
   - **AROS (x86-64 and i386):** a `struct Resident` that AROS's loader finds in the file, a jump table of function addresses (a pointer
     each; the vector at -30 is LVO 5), and every function written with the AROS_LH macros, so the base reaches it as the AROS ABI passes
@@ -473,7 +474,18 @@ esharp test samples/amigalibdemo --target os4 --docker esharp-amiga-toolchain   
   the game is one thread. When the game links precompiled package binaries, an opener's objects are not freed at its `Close` (the
   binaries free objects with the C library's `free`, which cannot take the header that marks an opener's object; the data is still per
   opener). On the host the binding swaps each opener's statics in and out instead; the host never runs `[AtExit]` methods.
-- **Not covered yet:** MorphOS libraries; callers written in other languages (the `.fd` file is there, but no C
+- **MorphOS.** The same project and binding build with `--target morphos` (esharp-amiga-toolchain). MorphOS runs 68k code in its
+  emulation, and a library's jump table serves 68k and PowerPC callers alike: each vector leads to an entry that tells the emulation
+  whether the function is 68k or native PowerPC code. An E# library's functions are native PowerPC functions of the plain kind
+  (`FUNCARRAY_32BIT_NATIVE` in the SDK headers): they take their arguments from the caller's emulated 68k registers, the ones in the
+  `.fd` file, with the base in a6. So the `.fd` file is the real interface there too, and a 68k program could call the library as
+  well (not tried). The E# program calls it as the SDK's own inline macros call any library from PowerPC code: it puts the arguments
+  into the emulated registers and calls the vector through the emulation (`EmulCallDirectOS`). Each opener gets a copy of the base
+  with its data, as on m68k. One difference: an expunge asked for while the library is open (`ExpungeWhenClosed`) does not happen
+  at the last close on MorphOS but at the next memory flush (`FlushUnused`, or any allocation exec cannot satisfy); see docs/STATUS.md
+  for why. Not chosen: MorphOS's SystemV library entries (`FUNCARRAY_32BIT_SYSTEMV`, arguments as in an ordinary PowerPC C call), which
+  68k code cannot call and which would need a different calling path in the binding than every other kind of library uses.
+- **Not covered yet:** callers written in other languages (the `.fd` file is there, but no C
   header or proto file is written, and no C program was tried); `esharp addr` for library code (the `.map` and `.o` are written, but it
   was not tried); the hardware test pack. See docs/STATUS.md for what was run.
 

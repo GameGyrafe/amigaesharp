@@ -18,8 +18,8 @@ namespace ESharp.Compiler;
 /// includes, so the runtime's helpers can use it) and <c>struct es_user</c> (the program's static fields, after the types they use), at
 /// <c>ES_RT_SIZE</c> in the block. Each name becomes a macro for its member through <c>es_d</c>, the opener's block, so the rest of the
 /// C is the same as a program's. On m68k <c>es_d</c> is a global register variable in a4 (no other code in the file uses a4; AROS i386: esi, AROS x86-64:
-/// r15, AmigaOS 4: r14); each library function's entry saves the caller's register, points it at the data block of the opener whose base
-/// (m68k: in a6; AmigaOS 4: whose interface) it was called with, and restores it.
+/// r15, AmigaOS 4 and MorphOS: r14); each library function's entry saves the caller's register, points it at the data block of the opener whose base
+/// (m68k: in a6; MorphOS: in the emulated a6; AmigaOS 4: whose interface) it was called with, and restores it.
 /// So two tasks in two openers run at the same time with their own data, and the library never needs a global "current opener".
 /// </para>
 /// <para>
@@ -39,9 +39,10 @@ internal sealed partial class CEmitter
 
     /// <summary>
     /// Which kind of .library the C is for: "aros" (AROS x86-64 and i386: AROS_LH entries, a C Resident), "os4" (AmigaOS 4: a manager and a main
-    /// interface, one clone of the main interface per opener) or "m68k" (AmigaOS 3.x, and a build for no target: the host tests).
+    /// interface, one clone of the main interface per opener), "morphos" (MorphOS: native PowerPC functions that take their arguments from the
+    /// emulated 68k registers) or "m68k" (AmigaOS 3.x, and a build for no target: the host tests).
     /// </summary>
-    private string LibOs => IsDefined("AROS") ? "aros" : IsDefined("AMIGAOS4") ? "os4" : "m68k";
+    private string LibOs => IsDefined("AROS") ? "aros" : IsDefined("AMIGAOS4") ? "os4" : IsDefined("MORPHOS") ? "morphos" : "m68k";
 
     /// <summary>Stands for the runtime's per-opener struct until the whole preamble (and so every runtime variable) is known.</summary>
     private const string LibRtMarker = "/* ES_LIB_RT */\n";
@@ -110,6 +111,12 @@ internal sealed partial class CEmitter
         {
             sb.AppendLine("#elif defined(__amigaos4__)");
             sb.AppendLine("/* r14 (non-volatile in the PowerPC SysV ABI) holds the opener's data while library code runs: each entry sets it from its interface and restores the caller's. */");
+            sb.AppendLine("register struct es_rt *es_d __asm__(\"r14\");");
+        }
+        else if (LibOs == "morphos")
+        {
+            sb.AppendLine("#elif defined(__MORPHOS__)");
+            sb.AppendLine("/* r14 (non-volatile in the PowerPC SysV ABI; r2 is the 68k emulation's handle, r13 is not used) holds the opener's data while library code runs: each entry sets it from the base in the emulated a6 and restores the caller's. */");
             sb.AppendLine("register struct es_rt *es_d __asm__(\"r14\");");
         }
         sb.AppendLine("#else");
@@ -248,6 +255,7 @@ internal sealed partial class CEmitter
         {
             case "aros": EmitArosLibrary(o, bases); break;
             case "os4": EmitOs4Library(o, bases); break;
+            case "morphos": EmitMorphOsLibrary(o, bases); break;
             default: EmitM68kLibrary(o, bases); break;
         }
         foreach (var l in HostLibraryLines) Line(l);
@@ -837,6 +845,170 @@ internal sealed partial class CEmitter
         foreach (var l in LibraryMemoryFunctions) Line(l);
     }
 
+    /// <summary>
+    /// The MorphOS .library. MorphOS runs 68k code in its emulation, and a library's jump table is shared by 68k and PowerPC callers: each
+    /// 6-byte vector jumps to an entry that tells the emulation the function is native PowerPC code. The functions here are of the plain
+    /// native kind that the SDK's own library code uses (the vector table starts with FUNCARRAY_32BIT_NATIVE; exec makes a TRAP_LIB entry for
+    /// each): ordinary PowerPC functions with no C parameters, which read their arguments from the 68k register frame of the caller's
+    /// emulation handle (REG_D0 ... REG_A6, the base in REG_A6) and return their result in r3, which goes to D0. So the .fd file's registers
+    /// are the real interface, a 68k program can call the library too, and a PowerPC program calls it as the SDK's inline macros call any
+    /// library (EmulCallDirectOS with the registers set). The Resident is a C struct with RTF_PPC (its init is a PowerPC function that gets
+    /// the segment list and SysBase as arguments) and RTF_EXTENDED (the revision); the init makes the base with MakeLibrary and adds it. As on
+    /// m68k, each opener gets a copy of the base (the jump table and the head) with its data block after it, and r14 points at that block
+    /// while library code runs. Unlike m68k, the last Close does not do a pending expunge (see es_lib_close): the next memory flush does.
+    /// </summary>
+    private void EmitMorphOsLibrary(AmigaLibraryOptions o, List<(string Base, string Library)> bases)
+    {
+        var plan = AmigaLibrary!;
+        foreach (var l in new[]
+        {
+            "#if defined(__MORPHOS__)",
+            "/* ---- The library on MorphOS: its Resident, init, open, close, expunge and the vectors' entries, native PowerPC functions that take their",
+            "   arguments from the caller's emulated 68k registers (REG_D0 ... REG_A6). Our own code: no C startup is linked. */",
+            "#include <exec/types.h>",
+            "#include <exec/libraries.h>",
+            "#include <exec/execbase.h>",
+            "#include <exec/memory.h>",
+            "#include <exec/nodes.h>",
+            "#include <exec/resident.h>",
+            "#include <emul/emulregs.h>",
+            "#include <proto/exec.h>",
+            "struct ExecBase *SysBase;",
+        }) Line(l);
+        foreach (var (b, _) in bases) Line($"__typeof__({b}) {b};   /* shared by every opener */");
+        foreach (var l in new[]
+        {
+            "/* Run as a command: it is not one (the link's entry symbol). */",
+            "__attribute__((used)) int32_t __start(void) { return -1; }",
+            "/* The library base: exec's struct Library, then ours. An opener's copy has its data block after it, at the head's size rounded up to 8,",
+            "   and the copy is placed in its allocation so that the block is 8-byte aligned (mem: the allocation; NULL for the base MakeLibrary made). */",
+            "struct es_lib_head { struct Library lib; struct es_lib_head *master; BPTR seglist; ULONG size; APTR mem; };",
+            "#define ES_LIB_HEAD_SIZE ((sizeof(struct es_lib_head) + 7) & ~(size_t)7)",
+            "#define ES_LIB_DATA(b) ((void *)((char *)(b) + ES_LIB_HEAD_SIZE))",
+            $"static const char es_lib_name[] __attribute__((used)) = {LibCString(o.Name)};",
+            $"static const char es_lib_id[] __attribute__((used)) = {LibCString(o.IdString + "\r\n")};",
+            $"static const char es_lib_version[] __attribute__((used)) = {LibCString("$VER: " + o.IdString)};",
+        }) Line(l);
+        EmitLibraryBases(bases, interfaces: false);
+        foreach (var l in new[]
+        {
+            "static void es_lib_free_base(struct es_lib_head *b)",
+            "{",
+            "    if (b->mem != NULL) FreeMem(b->mem, b->size);",
+            "    else FreeMem((char *)b - b->lib.lib_NegSize, (ULONG)b->lib.lib_NegSize + b->lib.lib_PosSize);",
+            "}",
+            "/* Only when nobody has it open; else it is marked (LIBF_DELEXP) and goes at a later flush. The base may be an opener's copy. */",
+            "static BPTR es_lib_do_expunge(struct es_lib_head *base)",
+            "{",
+            "    base = base->master;",
+            "    if (base->lib.lib_OpenCnt != 0) { base->lib.lib_Flags |= LIBF_DELEXP; return 0; }",
+            "    BPTR seglist = base->seglist;",
+            "    Remove(&base->lib.lib_Node);",
+            "    es_lib_close_bases();",
+            "    es_lib_free_base(base);",
+            "    return seglist;",
+            "}",
+            "/* Each function reads the base (REG_A6) and its arguments first: a system call it makes sets the same emulated registers. */",
+            "/* Expunge (vector -18; the base in exec's list in REG_A6). */",
+            "static BPTR es_lib_expunge(void)",
+            "{",
+            "    return es_lib_do_expunge((struct es_lib_head *)REG_A6);",
+            "}",
+            "/* Open (vector -6; the base in exec's list in REG_A6, under Forbid): a copy of the base for this opener, with its own data block. */",
+            "static struct Library *es_lib_open(void)",
+            "{",
+            "    struct es_lib_head *base = (struct es_lib_head *)REG_A6;   /* REG_D0, the version, exec has checked against lib_Version */",
+            "    /* Counted first: AllocMem can run low-memory handlers and a static constructor can break Forbid, and an",
+            "       expunge then must see an opener and only mark LIBF_DELEXP, not free the code this runs in. */",
+            "    base->lib.lib_OpenCnt++;",
+            "    base->lib.lib_Flags &= ~LIBF_DELEXP;",
+            "    ULONG neg = base->lib.lib_NegSize, pad = (8 - (neg & 7)) & 7, pos = ES_LIB_HEAD_SIZE + ES_LIB_DATA_SIZE;",
+            "    char *mem = (char *)AllocMem(pad + neg + pos, MEMF_PUBLIC | MEMF_CLEAR);",
+            "    if (mem == NULL) { base->lib.lib_OpenCnt--; return NULL; }   /* a pending expunge waits for the next try */",
+            "    CopyMem((char *)base - neg, mem + pad, neg + sizeof(struct es_lib_head));   /* the jump table and the head */",
+            "    CacheClearE(mem + pad, neg, CACRF_ClearI | CACRF_ClearD);   /* the jump table is 68k code to the emulation */",
+            "    struct es_lib_head *copy = (struct es_lib_head *)(mem + pad + neg);",
+            "    copy->lib.lib_PosSize = (UWORD)(pos < 65535 ? pos : 65535);",
+            "    copy->size = pad + neg + pos;",
+            "    copy->mem = mem;",
+            "    copy->lib.lib_OpenCnt = 1;",
+            "    copy->master = base;",
+            "    if (!es_lib_data_init(ES_LIB_DATA(copy))) { FreeMem(mem, pad + neg + pos); base->lib.lib_OpenCnt--; return NULL; }   /* no memory pool: nothing else was made */",
+            "    return &copy->lib;",
+            "}",
+            "/* Close (vector -12; the opener's copy in REG_A6): its data goes, then the copy. A pending expunge (LIBF_DELEXP) is not done here:",
+            "   a base that Close removed from exec's list (Remove) and freed was still found by name afterwards on MorphOS 3.21 (found by running",
+            "   it; CloseLibrary was given the opener's copy, not the base), and the next OpenLibrary crashed. The library stays, marked, until",
+            "   exec's next memory flush calls Expunge on the base: that path frees it and leaves nothing behind. */",
+            "static BPTR es_lib_close(void)",
+            "{",
+            "    struct es_lib_head *copy = (struct es_lib_head *)REG_A6;",
+            "    struct es_lib_head *base = copy->master;",
+            "    if (copy == base) return 0;   /* not an opener's copy */",
+            "    es_lib_data_fini(ES_LIB_DATA(copy));",
+            "    es_lib_free_base(copy);",
+            "    if (base->lib.lib_OpenCnt > 0) base->lib.lib_OpenCnt--;",
+            "    return 0;",
+            "}",
+            "static ULONG es_lib_reserved(void) { return 0; }",
+        }) Line(l);
+        Line("/* The vectors' entries: the opener's base in REG_A6 and the arguments in the registers of the .fd file, read before anything else. */");
+        foreach (var (m, regs, offset) in plan.Functions)
+        {
+            var node = m.DeclaringSyntaxReferences.First().GetSyntax();
+            var args = string.Concat(m.Parameters.Select(p => $", ({CType(p.Type, node)}){p.Name}"));
+            var call = $"es_lib_call_{m.Name}(ES_LIB_DATA(es_base){args})";
+            Line($"static {(m.ReturnsVoid ? "void" : "uintptr_t")} es_lib_entry_{m.Name}(void)   /* {offset.ToString(CultureInfo.InvariantCulture)} */");
+            Line("{");
+            Line("    struct es_lib_head *es_base = (struct es_lib_head *)REG_A6;");
+            for (var i = 0; i < m.Parameters.Length; i++) Line($"    uintptr_t {m.Parameters[i].Name} = REG_{regs[i].ToUpperInvariant()};");
+            Line(m.ReturnsVoid ? $"    {call};" : $"    return (uintptr_t){call};");
+            Line("}");
+        }
+        Line("/* Native PowerPC functions (exec makes a TRAP_LIB entry for each): Open, Close, Expunge, the reserved vector, then the library's. */");
+        Line("static const APTR es_lib_vectors[] =");
+        Line("{");
+        Line("    (APTR)FUNCARRAY_32BIT_NATIVE,");
+        Line("    (APTR)es_lib_open, (APTR)es_lib_close, (APTR)es_lib_expunge, (APTR)es_lib_reserved,");
+        foreach (var (m, _, _) in plan.Functions) Line($"    (APTR)es_lib_entry_{m.Name},");
+        Line("    (APTR)-1,");
+        Line("};");
+        foreach (var l in new[]
+        {
+            "/* InitResident (RTF_PPC: a PowerPC function, called with the segment list and SysBase; no RTF_AUTOINIT): the base, added to exec's list. */",
+            "static struct Library *es_lib_init(struct Library *es_unused, BPTR seglist, struct ExecBase *sys)",
+            "{",
+            "    (void)es_unused;",
+            "    SysBase = sys;",
+            "    struct es_lib_head *base = (struct es_lib_head *)MakeLibrary((APTR)es_lib_vectors, NULL, NULL, sizeof(struct es_lib_head), 0);",
+            "    if (base == NULL) return NULL;",
+            "    base->lib.lib_Node.ln_Type = NT_LIBRARY;",
+            "    base->lib.lib_Node.ln_Name = (char *)es_lib_name;",
+            "    base->lib.lib_Flags = LIBF_SUMUSED | LIBF_CHANGED;",
+            $"    base->lib.lib_Version = {o.Version};",
+            $"    base->lib.lib_Revision = {o.Revision};",
+            "    base->lib.lib_IdString = (APTR)es_lib_id;",
+            "    base->master = base;",
+            "    base->seglist = seglist;",
+            "    base->size = 0;",
+            "    base->mem = NULL;",
+            "    if (!es_lib_open_bases()) { es_lib_free_base(base); return NULL; }",
+            "    AddLibrary(&base->lib);",
+            "    return &base->lib;",
+            "}",
+            "static struct Resident es_lib_romtag __attribute__((used)) =",
+            "{",
+            $"    RTC_MATCHWORD, &es_lib_romtag, &es_lib_romtag + 1, RTF_PPC | RTF_EXTENDED, {o.Version}, NT_LIBRARY, 0,",
+            $"    (char *)es_lib_name, (char *)es_lib_id, (APTR)es_lib_init, {o.Revision}, NULL,",
+            "};",
+            "/* The opener's memory: an exec pool, so closing frees all of it at once. */",
+            "static __attribute__((unused)) int es_lib_heap_init(void) { es_d->es_heap = CreatePool(MEMF_PUBLIC | MEMF_CLEAR, 4096, 1024); return es_d->es_heap != NULL; }",
+            "static __attribute__((unused)) void es_lib_heap_fini(void) { if (es_d->es_heap != NULL) { DeletePool(es_d->es_heap); es_d->es_heap = NULL; } }",
+        }) Line(l);
+        foreach (var l in LibraryPoolAllocation) Line(l);
+        foreach (var l in LibraryMemoryFunctions) Line(l);
+    }
+
     /// <summary>The slot of a library function in an AmigaOS 4 main interface: after Obtain, Release, Expunge and Clone (vector -30: slot 4).</summary>
     internal static int Os4Slot(int offset) => 4 + (AmigaLibraries.FirstOffset - offset) / 6;
 
@@ -937,6 +1109,26 @@ internal sealed partial class CEmitter
         Line("");
     }
 
+    /// <summary>
+    /// A [LibraryCall] on MorphOS, as the SDK's inline macros call any library from PowerPC code: the arguments go into the emulated 68k
+    /// registers of the .fd file and the base into a6 (the caller's emulation handle, REG_D0 ... REG_A6), then EmulCallDirectOS with the
+    /// vector offset runs the function the vector leads to (native PowerPC in an E# .library), whose result comes back from D0.
+    /// </summary>
+    private void EmitMorphOsLibraryCall(IMethodSymbol m, string[] regs, int offset, SyntaxNode node)
+    {
+        _headers.Add("emul/emulregs.h");
+        Line(Prototype(m));
+        Line("{");
+        _indent++;
+        for (var i = 0; i < regs.Length; i++) Line($"REG_{regs[i].ToUpperInvariant()} = (ULONG)(uintptr_t)({m.Parameters[i + 1].Name});");
+        Line($"REG_A6 = (ULONG)(uintptr_t){m.Parameters[0].Name};");
+        var call = $"(*MyEmulHandle->EmulCallDirectOS)({offset.ToString(CultureInfo.InvariantCulture)})";
+        Line(m.ReturnsVoid ? $"(void){call};" : $"return ({CType(m.ReturnType, node)}){call};");
+        _indent--;
+        Line("}");
+        Line("");
+    }
+
     // ------------------------------------------------------------------ program side: [LibraryCall]
 
     /// <summary>A [LibraryCall] extern (the bindings of an E# .library): a C function that calls the vector with the base from its first argument.</summary>
@@ -980,9 +1172,14 @@ internal sealed partial class CEmitter
             EmitLibraryCallThroughTable(m, regs, offset, node);
             return;
         }
+        if (LibOs == "morphos")
+        {
+            EmitMorphOsLibraryCall(m, regs, offset, node);
+            return;
+        }
         if (!IsDefined("M68K"))
         {
-            Unsupported(node, $"[LibraryCall] '{display}' on this target (an E# .library is called on m68k, AROS and AmigaOS 4)");
+            Unsupported(node, $"[LibraryCall] '{display}' on this target (an E# .library is called on m68k, AROS, AmigaOS 4 and MorphOS)");
             return;
         }
         Line(Prototype(m));
