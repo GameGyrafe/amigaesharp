@@ -248,7 +248,7 @@ and two precompiles in different folders (same bytes).
 
 ## Amiga shared libraries
 
-A project with `EsOutputType` `AmigaLibrary` (issue #154; m68k AmigaOS 3.x, AROS x86-64 and i386, and AmigaOS 4) is compiled as a program without an entry point
+A project with `EsOutputType` `AmigaLibrary` (issue #154; m68k AmigaOS 3.x, AROS x86-64 and i386, AmigaOS 4 and MorphOS) is compiled as a program without an entry point
 (`CompileOptions.AmigaLibrary`). The pieces:
 
 - **Rules, registers, `.fd`, binding:** `src/ESharp.Compiler/AmigaLibrary.cs`. `AmigaLibraries.Plan` finds the `[LibraryFunction]`
@@ -284,13 +284,21 @@ A project with `EsOutputType` `AmigaLibrary` (issue #154; m68k AmigaOS 3.x, AROS
   RTF_AUTOINIT and CreateLibrary tags, the manager interface `__library` and the main interface `main` marked IFLF_PRIVATE, whose
   Clone makes each opener's interface with the opener's data in its MIT_DataSize area (the clone flags set only after the data is set
   up, as DeleteInterface calls Expunge) and whose Expunge frees it; entries take the
-  interface as Self, `es_d` in r14; `_start` returns -1; no libauto, so the shared ROM libraries' interfaces are got at init).
-  `AmigaLibraries.TargetProblem` turns a library build for MorphOS or sdl into ES0134.
+  interface as Self, `es_d` in r14; `_start` returns -1; no libauto, so the shared ROM libraries' interfaces are got at init) and
+  `EmitMorphOsLibrary` (under `#if defined(__MORPHOS__)`: a C Resident with RTF_PPC | RTF_EXTENDED whose PowerPC init gets the segment
+  list and SysBase and makes the base itself with MakeLibrary from a `FUNCARRAY_32BIT_NATIVE` vector table, then AddLibrary; open,
+  close, expunge and the entries are native PowerPC functions without C parameters that read the base and the arguments from the
+  caller's emulated 68k registers (`REG_A6`, `REG_D0`, ... of `emul/emulregs.h`) before anything else, since every system call they
+  make sets the same registers; the same copy-the-base-per-opener scheme as m68k, with the copy placed so that its data block is
+  8-byte aligned and `CacheClearE` over the copied jump table (MorphOS warns about `CacheClearU` from PowerPC code); `es_d` in r14;
+  `__start` returns -1; the last Close leaves a pending expunge to the next memory flush, see docs/STATUS.md).
+  `AmigaLibraries.TargetProblem` turns a library build for sdl into ES0134.
 - **The program side:** a `[LibraryCall(offset, registers)]` extern (`EmitLibraryCall`) is a C function that loads the arguments into
   their registers and a6 from its first parameter, and `jsr offset(a6)` with d0, d1, a0 and a1 as clobbered outputs (ES0136 for a bad
   declaration). On AROS and AmigaOS 4 (`EmitLibraryCallThroughTable`) it is a call through the opener's table, every value as a
   `uintptr_t`: AROS `AROS_LC<n>` with the LVO, AmigaOS 4 the interface's function table after `struct InterfaceData` (slot 4 for
-  vector -30) with the interface as Self; ES0099 on MorphOS. `src/ESharp.Platform/SharedLibrary.cs` opens and closes
+  vector -30) with the interface as Self. On MorphOS (`EmitMorphOsLibraryCall`) it sets the emulated registers (`REG_D0` ..., the
+  base in `REG_A6`) and calls `MyEmulHandle->EmulCallDirectOS(offset)`, as the SDK's inline macros call a library; ES0099 on sdl. `src/ESharp.Platform/SharedLibrary.cs` opens and closes
   (exec on the Amiga; on AmigaOS 4 `es_lib_open_main`/`es_lib_close_main`: OpenLibrary plus GetInterface `main`, DropInterface plus
   CloseLibrary; on the host and sdl a handle), counts (`es_lib_open_count`: FindName in exec's list under Forbid; on AROS the list is
   found from exec's own node, not through `struct ExecBase`, whose SDK layout is not the running nightly's) and, on the host, keeps
@@ -310,18 +318,21 @@ A project with `EsOutputType` `AmigaLibrary` (issue #154; m68k AmigaOS 3.x, AROS
   `.fd`, the binding, the map and the `-g` object), and for a program that uses one: drops the library's files from an Amiga build,
   writes and adds the binding, and after the link builds the library with the same toolchain options and copies it next to the program.
   `esharp test` adds the binding to the host run. `FsUae.Run` copies every `.library` beside the program into `DH0:Libs`, `ArosHosted.Run`
-  into the fresh tree's `Libs`, and `Os4Vm.Run` onto the CD's `Libs` drawer, which its `esrun` script adds to `LIBS:`
-  (`AmigaLibraryStep.BuildsFor`: m68k, aros, aros-i386, os4).
+  into the fresh tree's `Libs`, and `Os4Vm.Run` and `MorphOsVm.Run` onto the CD's `Libs` drawer, which their `esrun` and `autorun`
+  scripts add to `LIBS:` (`AmigaLibraryStep.BuildsFor`: m68k, aros, aros-i386, os4, morphos).
 
 Tests: `AmigaLibraryTests.cs` (registers, the rules, the `.fd` read back by BindGen's parser, the binding compiled into a program for
 m68k and sdl, the sdl program's per-opener data built with the host gcc and run under AddressSanitizer and LeakSanitizer (statics,
 static constructors, objects, events and `[AtExit]` per opener), the AROS i386 C against the x86-64 C, `[LibraryCall]` checks for
-m68k, AROS and AmigaOS 4, and the library's C built with the host gcc, with AddressSanitizer
+m68k, AROS, AmigaOS 4 and MorphOS, and the library's C built with the host gcc, with AddressSanitizer
 and LeakSanitizer when they are there: two openers called through `es_lib_call_<F>`, each with its own data, then torn down with
 nothing left; the AROS library proper run on an x86-64 host with gcc against a stand-in of the AROS headers it includes, called
-through its jump table as InitResident, OpenLibrary and CloseLibrary would), the host side of `SharedLibrary` (`SharedLibraryHostTests`)
-and `AmigaLibraryCliTests` (`esharp build` of samples/amigalib and samples/amigalibdemo for m68k, sdl, aros, aros-i386 and os4, refusals for
-sdl (the library itself) and morphos, `esharp test` of the demo on the host, and with the pinned m68k image the RomTag at the start of the built file).
+through its jump table as InitResident, OpenLibrary and CloseLibrary would, and the MorphOS library proper the same way against a
+stand-in with the emulated registers as an array), the host side of `SharedLibrary` (`SharedLibraryHostTests`)
+and `AmigaLibraryCliTests` (`esharp build` of samples/amigalib and samples/amigalibdemo for m68k, sdl, aros, aros-i386, os4 and morphos, refusals for
+sdl (the library itself), `esharp test` of the demo on the host, with the pinned m68k image the RomTag at the start of the built file,
+with esharp-amiga-toolchain the MorphOS library and demo built with nothing undefined, and with `ESHARP_MORPHOS_VM_TESTS=1` the
+library's memory given back exactly in the MorphOS VM).
 
 ## Packaging
 

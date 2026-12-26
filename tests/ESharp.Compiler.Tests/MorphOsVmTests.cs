@@ -137,6 +137,15 @@ public class MorphOsVmTests
         Assert.DoesNotContain(lines, l => l.Contains('|'));   // the MorphOS pipe hands output over only at the end
     }
 
+    [Fact]
+    public void Autorun_adds_the_CDs_Libs_to_LIBS_when_the_program_uses_E_sharp_libraries()
+    {
+        var lines = MorphOsVm.Autorun("amigalibdemo", "n0nce", null, libraries: true).Split('\n');
+        var assign = Array.IndexOf(lines, "Assign LIBS: ESTEST:Libs ADD");
+        Assert.True(assign >= 0 && assign < Array.IndexOf(lines, "ESTEST:amigalibdemo >>RAM:esharp-out"), string.Join("\n", lines));
+        Assert.DoesNotContain("Assign LIBS:", MorphOsVm.Autorun("amigalibdemo", "n0nce"));
+    }
+
     /// <summary>
     /// A stand-in for the MorphOS calls estype uses, so the real estype.c runs on the host C compiler. The followed file grows at
     /// each Delay as <c>es_grow</c> says; Read hands it over at most 700 bytes at a time. RawPutChar writes to standard output and

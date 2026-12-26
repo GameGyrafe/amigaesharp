@@ -153,7 +153,9 @@ public static unsafe class Program
         warm.Close();
         AmigalibLibrary.FlushUnused();
 #endif
+#if !MORPHOS
         nuint freeBefore = Exec.AvailMem(0);
+#endif
 #endif
         int before = AmigalibLibrary.OpenCount();
         var a = AmigalibLibrary.Open(1);
@@ -223,7 +225,12 @@ public static unsafe class Program
 #else
         Check("expunged when nobody has it open", AmigalibLibrary.OpenCount() == -1);
 #endif
-#if AMIGA && !AMIGAOS4
+#if MORPHOS
+        // The run's output goes to a file in RAM: (esharp's MorphOS runner), which grows with every line printed between the two
+        // measurements; AmigaLibraryCliTests.An_E_sharp_library_gives_its_memory_back_in_the_morphos_vm measures it with no output in between.
+        Dos.PutStr("MorphOS: the output file in RAM: grows between the measurements\n");
+        Dos.PutStr("skip all memory back after the expunge\n");
+#elif AMIGA && !AMIGAOS4
         nuint freeAfter = Exec.AvailMem(0);
         Check("all memory back after the expunge", freeAfter == freeBefore);
         if (freeAfter != freeBefore)
@@ -245,9 +252,24 @@ public static unsafe class Program
         Check("still there with its opener", AmigalibLibrary.OpenCount() == 1);
         Separate("the opener still has its data", held.Add(1) == 101);
         held.Close();
+#if MORPHOS
+        // On MorphOS a library that removes itself from exec's list in its Close is still found by name afterwards (found by running it),
+        // so the library's Close leaves a pending expunge to exec's next memory flush, which calls the base's Expunge.
+        Dos.PutStr("MorphOS: a pending expunge happens at the next memory flush, not at the last close\n");
+        Dos.PutStr("skip expunged at the last close\n");
+        Check("still in memory and marked after the last close", AmigalibLibrary.OpenCount() == 0);
+        AmigalibLibrary.FlushUnused();
+        Check("expunged at the next memory flush", AmigalibLibrary.OpenCount() == -1);
+#else
         Check("expunged at the last close", AmigalibLibrary.OpenCount() == -1);
-#if AMIGAOS4
-        // AmigaOS 4's free memory moves by hundreds of KB on its own (caches), so an exact before and after says nothing there.
+#if !AMIGA
+        Dos.PutStr("skip still in memory and marked after the last close\n");
+        Dos.PutStr("skip expunged at the next memory flush\n");
+#endif
+#endif
+#if AMIGAOS4 || MORPHOS
+        // AmigaOS 4's free memory moves by hundreds of KB on its own (caches), so an exact before and after says nothing there; MorphOS:
+        // the output file in RAM: (above).
         Dos.PutStr("skip all memory back after the delayed expunge\n");
 #elif AMIGA
         Check("all memory back after the delayed expunge", Exec.AvailMem(0) == freeBefore);

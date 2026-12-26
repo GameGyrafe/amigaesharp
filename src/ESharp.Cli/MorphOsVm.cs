@@ -51,9 +51,10 @@ public static class MorphOsVm
     /// ESTEST:autorun, which the hook executes. The MorphOS pipe hands the program's output over only when the program ends, so
     /// the output goes to a file in RAM: instead (appended: the follower can open it at the same time), and <c>estype -f</c>, run
     /// in the background first, sends each new line to the debug port as it comes. The program's return code goes straight there
-    /// after it; then the stop file tells the follower to copy the rest and write the end marker.
+    /// after it; then the stop file tells the follower to copy the rest and write the end marker. <paramref name="libraries"/>: the CD has
+    /// the E# libraries the program uses in ESTEST:Libs, which is added to LIBS: first.
     /// </summary>
-    public static string Autorun(string program, string nonce, string? programArgs = null) =>
+    public static string Autorun(string program, string nonce, string? programArgs = null, bool libraries = false) =>
         "; E# morphos run harness (esharp run/test --target morphos)\n" +
         "FailAt 1000000\n" +
         "Stack 1000000\n" +
@@ -61,6 +62,7 @@ public static class MorphOsVm
         "CD RAM:\n" +
         $"Echo >{OutFile} NOLINE \"\"\n" +
         $"Run >NIL: {Volume}:estype -f {OutFile} {DoneFile} \"ESHARP-END {nonce}\"\n" +
+        (libraries ? $"Assign LIBS: {Volume}:Libs ADD\n" : "") +   // the E# libraries the program uses (issue #182)
         $"{Volume}:{program} >>{OutFile}{(string.IsNullOrWhiteSpace(programArgs) ? "" : " " + programArgs.Trim())}\n" +
         $"{Volume}:estype -t \"ESHARP-RC {nonce} $RC\"\n" +
         $"Echo >{DoneFile} \"\"\n";
@@ -153,8 +155,15 @@ public static class MorphOsVm
         Directory.CreateDirectory(cd);
         File.Copy(exe, Path.Combine(cd, name));
         if (File.Exists(exe + ".info")) File.Copy(exe + ".info", Path.Combine(cd, name + ".info"));
+        // E# Amiga libraries the program uses (the build puts them next to it): in ESTEST:Libs, which autorun adds to LIBS:.
+        var libraries = FsUae.LibrariesBeside(exe);
+        if (libraries.Count > 0)
+        {
+            Directory.CreateDirectory(Path.Combine(cd, "Libs"));
+            foreach (var lib in libraries) File.Copy(lib, Path.Combine(cd, "Libs", Path.GetFileName(lib)));
+        }
         var nonce = Guid.NewGuid().ToString("N")[..12];
-        File.WriteAllText(Path.Combine(cd, "autorun"), Autorun(name, nonce, programArgs));
+        File.WriteAllText(Path.Combine(cd, "autorun"), Autorun(name, nonce, programArgs, libraries.Count > 0));
         var image = docker ?? Program.DefaultImage(ESharp.Compiler.Targets.MorphOs);
         if (!Os4Vm.BuildEstype(runDir, cd, docker, localCc, "estype-morphos.c", "ppc-morphos-gcc", new[] { "-noixemul", "-O2" }, ESharp.Compiler.Targets.MorphOs))
             return Os4Vm.Fail("could not build the estype helper (needs ppc-morphos-gcc, --toolchain or --docker)");
