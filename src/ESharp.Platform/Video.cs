@@ -198,6 +198,10 @@ public static unsafe class Video
         t.Add(Intuition.SA_Depth, depth);
         t.Add(Intuition.SA_Quiet, true);
         t.Add(Intuition.SA_Type, Intuition.CustomScreen);
+#if MORPHOS
+        // MorphOS 3.21 still puts the (empty) screen title bar over the top 19 rows of a quiet screen, in front of the backdrop window.
+        t.Add(Intuition.SA_ShowTitle, false);
+#endif
         if (displayId != 0) t.Add(Intuition.SA_DisplayID, displayId);   // native: let the system choose
         nuint* p = t.End();
         if (p != null) _screen = Intuition.OpenScreenTagList(null, p);
@@ -253,6 +257,15 @@ public static unsafe class Video
         _rastPort = null;
         _windowRp = null;
         _viewPort = null;
+#if MORPHOS
+        Graphics.WaitBlit();
+        Mem.Free(_zeroPlane);
+        _zeroPlane = null;
+        _zeroSize = 0;
+        Mem.Free(_onesMask);
+        _onesMask = null;
+        _onesSize = 0;
+#endif
     }
 
     /// <summary>Sets palette entry <paramref name="index"/> from 4-bit components (0..15).</summary>
@@ -309,7 +322,8 @@ public static unsafe class Video
 
     /// <summary>
     /// Draws the set bits of a one-plane template (<paramref name="bytesPerRow"/> bytes per row, word aligned, chip RAM) in
-    /// <paramref name="color"/>, leaving the other pixels alone: one graphics call (BltTemplate), used by <see cref="Font"/>.
+    /// <paramref name="color"/>, leaving the other pixels alone: one graphics call (BltTemplate; BltPattern on MorphOS, see below),
+    /// used by <see cref="Font"/> and <see cref="BitmapFont"/>.
     /// </summary>
     internal static void Template(byte* bits, int bytesPerRow, int width, int height, int x, int y, int color)
     {
@@ -319,7 +333,13 @@ public static unsafe class Video
         if (_rastPort == null || width <= 0 || height <= 0) return;
         Graphics.SetAPen(_rastPort, color);
         Graphics.SetDrMd(_rastPort, 0);           // JAM1: only the set bits
+#if MORPHOS
+        // The same pixels through the template as a mask: in the MorphOS VM (QEMU's emulated Rage 128) BltTemplate and Text on a
+        // screen draw nothing (the driver sends the template as host data, which the emulated card ignores); BltPattern draws.
+        Graphics.BltPattern(_rastPort, bits, x + _dx, y + _dy, x + _dx + width - 1, y + _dy + height - 1, (uint)bytesPerRow);
+#else
         Graphics.BltTemplate(bits, 0, bytesPerRow, _rastPort, x + _dx, y + _dy, width, height);
+#endif
         Graphics.WaitBlit();                      // the blit may still be reading the strip: the CPU refills it next
         Graphics.SetDrMd(_rastPort, 1);           // back to JAM2, a new window's mode
     }
@@ -372,6 +392,13 @@ public static unsafe class Video
             bb[4] = 0;                                     // Flags
             bb[5] = (byte)_depth;                          // Depth
         }
+#if MORPHOS
+        // MorphOS does not read a NULL plane as zeros when it blits onto a graphics card screen (seen in the VM: other pixels): the
+        // planes the image does not have point at a zeroed buffer instead.
+        byte* zero = null;
+        if (depth < _depth) zero = ZeroPlane((uint)(bytesPerRow * height));
+        if (depth < _depth && zero == null) return;
+#endif
         fixed (byte* data = planar)
         {
             fixed (nuint* bmw = bm)
@@ -379,12 +406,23 @@ public static unsafe class Video
                 byte* bb = (byte*)bmw;
                 for (int p = 0; p < depth; p++)
                     *(byte**)(bb + 8 + p * sizeof(byte*)) = data + p * bytesPerRow * height;
+#if MORPHOS
+                for (int p = depth; p < _depth && p < 8; p++)
+                    *(byte**)(bb + 8 + p * sizeof(byte*)) = zero;
+#endif
             }
             fixed (nuint* b = bm)
             {
                 if (mask.Length == 0)
                 {
+#if MORPHOS
+                    // In the MorphOS VM a plain BltBitMapRastPort from a planar bitmap onto a graphics card bitmap draws nothing (or an
+                    // older picture); the masked blit draws, so a mask with every bit set copies the whole rectangle.
+                    byte* ones = OnesMask((uint)(bytesPerRow * height));
+                    if (ones != null) Graphics.BltMaskBitMapRastPort(b, sx, sy, _rastPort, x, y, w, h, 0xE0, ones);
+#else
                     Graphics.BltBitMapRastPort(b, sx, sy, _rastPort, x, y, w, h, 0xC0);
+#endif
                 }
                 else
                 {
@@ -396,6 +434,35 @@ public static unsafe class Video
             }
         }
     }
+
+#if MORPHOS
+    private static byte* _zeroPlane;      // zeroed, at least _zeroSize bytes: the missing planes of a shallower image
+    private static uint _zeroSize;
+
+    private static byte* _onesMask;       // every bit set, at least _onesSize bytes: the mask of a whole-rectangle copy
+    private static uint _onesSize;
+
+    private static byte* ZeroPlane(uint size)
+    {
+        if (size <= _zeroSize) return _zeroPlane;
+        Graphics.WaitBlit();
+        Mem.Free(_zeroPlane);
+        _zeroPlane = Mem.AllocChip(size);
+        _zeroSize = _zeroPlane == null ? 0 : size;
+        return _zeroPlane;
+    }
+
+    private static byte* OnesMask(uint size)
+    {
+        if (size <= _onesSize) return _onesMask;
+        Graphics.WaitBlit();
+        Mem.Free(_onesMask);
+        _onesMask = Mem.AllocChip(size);
+        _onesSize = _onesMask == null ? 0 : size;
+        for (uint i = 0; i < _onesSize; i++) _onesMask[i] = 0xFF;
+        return _onesMask;
+    }
+#endif
 
     /// <summary>Waits for <paramref name="frames"/> video frames (50 per second on PAL, 60 on NTSC): each is a WaitTOF, so it is synced to the display.</summary>
     public static void WaitFrames(int frames)
@@ -423,7 +490,7 @@ public static unsafe class Video
     /// Turns on double buffering: from now on every drawing call (<see cref="FillRect"/>, the blits, <see cref="Font"/>,
     /// <see cref="Fonts"/>, <see cref="GetPixel"/>) goes to a back buffer that is not on display, and <see cref="Flip"/> shows it in one
     /// go, so a whole-screen redraw does not flicker. Uses two screen bitmaps (intuition AllocScreenBuffer/ChangeScreenBuffer, graphics
-    /// v39) when the system gives them (<see cref="VideoBuffering.Swap"/>), else an offscreen bitmap copied with one blit per
+    /// v39) when the system gives them (<see cref="VideoBuffering.Swap"/>), else (and always on MorphOS) an offscreen bitmap copied with one blit per
     /// <see cref="Flip"/> (<see cref="VideoBuffering.Copy"/>). The back buffer starts as a copy of the screen. True if it is on
     /// (also when it already was). Intuition (the window, requesters such as <see cref="Asl.PickFile"/>) draws into the screen's own bitmap,
     /// which is not on display during <see cref="VideoBuffering.Swap"/>: <see cref="Asl.PickFile"/> turns double buffering off first.
@@ -432,7 +499,11 @@ public static unsafe class Video
     {
         if (_screen == null) return false;
         if (_buffering != VideoBuffering.Single) return true;
+        // MorphOS 3.21 (seen in the VM): after ChangeScreenBuffer, drawing through the screen's own buffer goes to the other buffer and
+        // ReadPixel does not see it, so the swap would draw on the frame on display. The offscreen bitmap works there.
+#if !MORPHOS
         if (StartSwap()) return true;
+#endif
         return EnableBackBuffer();
     }
 
@@ -560,7 +631,15 @@ public static unsafe class Video
         {
             Graphics.WaitBlit();
             Frame.WaitVBlank();
+#if MORPHOS
+            // The offscreen bitmap is planar there: copied with the masked blit, as in BltCommon.
+            int maskRow = (_width + 15) / 16 * 2;
+            if (*(ushort*)_offBitMap > maskRow) maskRow = *(ushort*)_offBitMap;   // the bitmap's own row length, if longer
+            byte* ones = OnesMask((uint)(maskRow * _height));
+            if (ones != null) Graphics.BltMaskBitMapRastPort(_offBitMap, 0, 0, _windowRp, 0, 0, _width, _height, 0xE0, ones);
+#else
             Graphics.BltBitMapRastPort(_offBitMap, 0, 0, _windowRp, 0, 0, _width, _height, 0xC0);
+#endif
             Graphics.WaitBlit();
             return;
         }

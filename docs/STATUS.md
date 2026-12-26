@@ -10,6 +10,46 @@ The minimum system is now an **Amiga 1200: 68020, AGA, 2 MB chip RAM, Kickstart 
 - **Kept on purpose:** `HasAga()` and `HasRtg()` with their fallbacks. A classic A1200 always has AGA, but PowerPC, RTG-only and AROS targets may not, so the checks stay as the portable way to ask. **Not yet done:** using 68020 instructions deliberately and AROS (a new target, untested).
 - Verified after the change: all 17 samples built with `-m68020` and run on Kickstart 3.1 (A1200) in FS-UAE: 300 `ok` lines, no `FAIL` (the script shows only the last 25 lines of each sample, so long ones are truncated), 136 unit tests pass. Not verified: PowerPC, real hardware, a 68000/Kickstart 2.04 run (no longer supported).
 
+## MorphOS: drawing on the screen in the VM (issue #189)
+
+`samples/fontasset` (14 ok, 7 FAIL) and `samples/dbuffer` (24 ok, 6 FAIL) now pass on MorphOS 3.21 in the VM. Found with small probe
+programs in the VM (ReadPixel read-backs, QMP screenshots looked at with `tools/shotmap.py`, and one run with QEMU's `ati_mm_write`
+trace). The screen that `Video.Open` gets there is a graphics card screen (Rage 128 Pro emulated by QEMU's `ati-vga`; a 640 x 480
+mode, the screen bitmap is not planar), whatever depth is asked for (3, 4 and 8 tried). What was found:
+
+- **BltTemplate and Text draw nothing on that screen** (JAM1 and JAM2; COMPLEMENT does draw). The trace shows why: the driver sends
+  the template to the card as host data (mono expansion), which QEMU 10.2's emulated card does not carry out. So it is an emulator gap,
+  most likely not a MorphOS one (not checked on real hardware). BltPattern with the template as the mask, in JAM1 and the A pen, draws
+  the same pixels there (read back and seen in the screenshot), so `Video.Template` (behind `Font` and `BitmapFont`) uses BltPattern
+  on MorphOS (`#if MORPHOS`); the other targets keep BltTemplate. The diskfont/topaz `Text` path (`Fonts`, `samples/fonts`) still
+  draws nothing in the VM: not changed, not verified.
+- **A planar blit onto the card screen draws nothing** (BltBitMapRastPort and BltBitMap from a planar bitmap, full depth or not; the
+  screen then shows an older picture where the blit went), while BltMaskBitMapRastPort from the same planar bitmap draws it. On
+  MorphOS `Video.Blit`/`BlitRegion` now use BltMaskBitMapRastPort with a mask of all ones, and planes that a shallower image does not
+  have point at a zeroed buffer instead of NULL (a plain blit with NULL planes read back other pixels; the masked blit with NULL planes
+  was not tried). Both buffers are allocated once and
+  grown when needed, freed by `Video.Close`. Why the plain blit fails (MorphOS or the emulated card) was not found.
+- **Screen buffers (Swap) do not work there:** after `ChangeScreenBuffer` the display did not change (screenshot), drawing through a
+  rast port on the screen's own buffer (SB_SCREEN_BITMAP) went to the other buffer, and ReadPixel through it kept returning the old
+  pixels. So on MorphOS `Video.EnableDoubleBuffer` uses the offscreen bitmap (`VideoBuffering.Copy`), and its copy at each `Flip`
+  is the masked blit above (the offscreen bitmap AllocBitMap gives there is planar: the friend bitmap is only followed with
+  BMF_MINPLANES, which E# does not ask for). Whether the swap works on real hardware was not tried.
+- **The screen title bar:** MorphOS draws an empty title bar over the top 19 rows of a quiet (`SA_Quiet`) screen, in front of the
+  backdrop window (drawing there was read back but not seen). `Video.Open` adds `SA_ShowTitle` false on MorphOS; the top rows show now.
+
+Verified (2026-12-26, MorphOS 3.21 in QEMU 10.2.1 pegasos2, the maintainer's VM; `esharp test --target morphos --docker
+esharp-amiga-toolchain` with `ESHARP_MORPHOS_VM=<vm dir>`): `samples/fontasset` host 21 ok, MorphOS 21 ok, 0 FAIL, return code 0, they
+agree; `samples/dbuffer` host 30 ok, MorphOS 30 ok, 0 FAIL, return code 0, they agree ("buffering: copy", about 1430 ms per 50
+frames, the VM is not real time); `samples/cards` 15 of 20 checks without input, 0 FAIL, as before. Screenshots (`run --screenshot`):
+fontasset shows every line of text, the scale 2 and 4 text, the wide red line and both captions in the corner of the 640 x 480 mode;
+dbuffer shows its last frame (bars, the moving bar, "DOUBLE BUFFER" and "COPY"). The other targets' C is unchanged in these paths
+(all under `#if MORPHOS`; the new BltPattern binding is not called there); re-run anyway: `esharp test` of fontasset and dbuffer on
+m68k (A1200, Kickstart 3.1 40.069, FS-UAE): 21 ok and 30 ok ("swap"), host and Amiga agree; on sdl (`--docker esharp-sdl`): 21 ok and
+30 ok, host and SDL agree. `dotnet test`: 1060 passed, 4 skipped, 0 failed; new or changed: `DoubleBufferTests.Dbuffer_sample_compiles_for_morphos_with_the_offscreen_bitmap_and_masked_blits`
+and `FontAssetTests.The_font_sample_compiles_for_every_target` (morphos: BltPattern, no BltTemplate). Not verified: os4 (its code is
+unchanged), MorphOS on real hardware, other MorphOS display drivers, `Video.BlitMasked` with an image shallower than the screen on
+MorphOS, and speed of the masked blit against the plain one.
+
 ## MorphOS shared libraries: `.library` from E# for `--target morphos` (issue #182, step 4)
 
 An `EsOutputType` `AmigaLibrary` project now builds for `--target morphos` (it was ES0134): `esharp build samples/amigalib --target
@@ -138,9 +178,8 @@ which shares its lock, stale-pid, CD and helper-build code):
   The VM unit test (`MorphOsVmTests.Program_runs_in_the_morphos_vm_when_one_is_configured`, with `ESHARP_MORPHOS_VM_TESTS=1`):
   output, return code 5, the Trace line and a screenshot. The hook was installed on `mos.img` with `install-hook` (backup made,
   check boot saw it).
-- **Failing on MorphOS (recorded, issue #189):** pixel read-backs on the program's screen: `samples/fontasset` 14 ok, 7 FAIL
-  (every check that compares drawn glyphs pixel for pixel) and `samples/dbuffer` 24 ok, 6 FAIL (clipped rectangles and blits,
-  text in the back buffer, the last frame after turning double buffering off). Not investigated here.
+- **Failing on MorphOS (recorded, issue #189):** pixel read-backs in `samples/fontasset` (7 FAIL) and `samples/dbuffer` (6 FAIL).
+  Fixed since: see "MorphOS: drawing on the screen in the VM" above.
 - **Seen once:** one boot (of about 40) stopped after the kernel mounted the CD: no output, the run ended at its timeout; the
   same sample passed on the next run, and 6 runs of hello in a row all passed. A run that times out now saves the screen as
   `obj/morphos/run/timeout.png`.
@@ -2383,7 +2422,7 @@ Open work as of 2026-11-14 (the GitHub issues are the live list; the v1 tracker 
 - **Local toolchains (#122):** part 1 done (configuration, `esharp doctor`, VS Code tasks, a local m68k build in CI; see
   "Local toolchains, part 1"). Open: macOS and Windows by hand, and whether os4, morphos and AROS get a local route
   ([design/TOOLCHAINS.md](design/TOOLCHAINS.md) has the options; the maintainer picks).
-- Smaller follow-ups: the MorphOS pixel read-back failures (issue #189); OS4 sound on real hardware; the chip budget report only covers constant sizes ([MEMORY.md](MEMORY.md)).
+- Smaller follow-ups: MorphOS `Text` (diskfont and topaz fonts) draws nothing in the VM (see "MorphOS: drawing on the screen in the VM"); OS4 sound on real hardware; the chip budget report only covers constant sizes ([MEMORY.md](MEMORY.md)).
 
 Done and no longer "next": the emulator side of the phase 1 gate (AROS replacement and Kickstart 3.1; 2.04 was also run, historically), the NuGet packages (on nuget.org since 0.1.1), the card demo and rummy, os4 runs in the VM, morphos runs in its VM (#182), the `sdl` target, hosted AROS runs, double buffering.
 
