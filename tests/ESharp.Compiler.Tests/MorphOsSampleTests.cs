@@ -29,6 +29,22 @@ public class MorphOsSampleTests
         Assert.Equal(fixedChannel, c.Contains("Sound__map[0] = ((uint8_t)((int32_t)((uint32_t)(1) << ((v) & 31))));"));
     }
 
+    /// <summary>
+    /// MorphOS's audio.device (3.21, VM) starts every cycle of a write on a 20 ms step of its mixer, so a short sample repeated through
+    /// ioa_Cycles plays with gaps (issue #199). Sound writes the repeats into one longer buffer there; the other targets do not.
+    /// </summary>
+    [Theory]
+    [InlineData("morphos", true)]
+    [InlineData("aros", false)]
+    [InlineData("m68k", false)]
+    [InlineData("os4", false)]
+    public void Sound_writes_out_repeats_of_a_short_sample_only_on_morphos(string target, bool repeats)
+    {
+        string c = Build("sound", "Sound.cs", target);
+        Assert.Equal(repeats, c.Contains("Sound_Repeat("));
+        Assert.Equal(repeats, c.Contains("Sound__repeat["));
+    }
+
     /// <summary>The samples' MorphOS-only skips: the other targets keep their checks.</summary>
     [Fact]
     public void The_chipcheck_drop_checks_are_skipped_only_on_morphos()

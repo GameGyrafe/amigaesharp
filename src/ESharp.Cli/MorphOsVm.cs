@@ -90,14 +90,16 @@ public static class MorphOsVm
     {
         var a = new List<string>();
         foreach (var d in DataDirs(vm, extraData)) a.AddRange(new[] { "-L", d });
+        // -audiodev none: the board's VIA AC97 needs a sound backend that takes its samples. QEMU's default one (picked from the host)
+        // never did on a host without sound output, so audio.device writes in MorphOS never finished (issue #199).
         a.AddRange(new[]
         {
-            "-M", "pegasos2", "-m", "1024", "-kernel", Path.Combine(vm, "boot.img"),
+            "-M", "pegasos2,audiodev=snd0", "-m", "1024", "-kernel", Path.Combine(vm, "boot.img"),
             "-drive", $"if=none,id=hd,file={overlay},format=qcow2", "-device", "ide-hd,drive=hd,bus=ide.0",
             "-drive", $"if=none,id=cd,file={iso},format=raw,media=cdrom,readonly=on", "-device", "ide-cd,drive=cd,bus=ide.1",
             "-device", "ati-vga,romfile=,guest_hwcursor=true",
             "-device", "pci-ohci,id=ohci", "-device", "usb-tablet,bus=ohci.0", "-device", "usb-kbd,bus=ohci.0",
-            "-rtc", "base=localtime", "-display", "none",
+            "-audiodev", "none,id=snd0", "-rtc", "base=localtime", "-display", "none",
             "-qmp", "unix:" + qmp + ",server,nowait", "-serial", "file:" + serial,
         });
         return a;
