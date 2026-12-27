@@ -468,11 +468,20 @@ public static unsafe class Video
         // still writes inside the strip.
         int bytesPerRow = ((width + 32 + 15) / 16) * 2;
         uint size = (uint)(bytesPerRow * height);
-        if (_textRp == null)
+        if (_textRp == null || _textBitMap == null)
         {
+            // Both or neither: if one allocation failed, free the other, so the next call starts again from nothing (no
+            // write through a null bitmap, no leak).
             _textRp = Mem.AllocFast((uint)Layout.RastPortSize);
             _textBitMap = Mem.AllocFast((uint)Layout.BitMapSize);
-            if (_textRp == null || _textBitMap == null) return;
+            if (_textRp == null || _textBitMap == null)
+            {
+                Mem.Free(_textRp);
+                _textRp = null;
+                Mem.Free(_textBitMap);
+                _textBitMap = null;
+                return;
+            }
             Graphics.InitRastPort(_textRp);
         }
         if (size > _textSize)
