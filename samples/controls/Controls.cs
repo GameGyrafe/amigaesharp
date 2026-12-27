@@ -32,6 +32,15 @@ public static class Program
             return true;
         }
 #endif
+#if MORPHOS
+        // MorphOS 3.21 in the VM: lowlevel keeps answering "game controller" for port 1 whatever type was forced (seen: kind 1 before
+        // and after Force(1, false)), so only the pad kind can be told apart there; the forced joystick kind cannot be read back.
+        if (kind == Joystick.KindGamepad && wanted == Joystick.KindJoystick)
+        {
+            Dos.PutStr("note: MorphOS lowlevel still reports port 1 as a pad after forcing a joystick; the forced kind cannot be read back\n");
+            return true;
+        }
+#endif
         return kind == wanted;
     }
 
