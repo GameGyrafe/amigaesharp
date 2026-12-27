@@ -265,6 +265,13 @@ public static unsafe class Video
         Mem.Free(_onesMask);
         _onesMask = null;
         _onesSize = 0;
+        Mem.Free(_textPlane);
+        _textPlane = null;
+        _textSize = 0;
+        Mem.Free(_textRp);
+        _textRp = null;
+        Mem.Free(_textBitMap);
+        _textBitMap = null;
 #endif
     }
 
@@ -441,6 +448,66 @@ public static unsafe class Video
 
     private static byte* _onesMask;       // every bit set, at least _onesSize bytes: the mask of a whole-rectangle copy
     private static uint _onesSize;
+
+    private static byte* _textPlane;      // the one-plane strip TextStrip draws a line of text into, at least _textSize bytes
+    private static uint _textSize;
+    private static byte* _textRp;         // a rast port (no layer) on that strip
+    private static byte* _textBitMap;     // and its struct BitMap
+
+    /// <summary>
+    /// MorphOS: draws <paramref name="count"/> characters of <paramref name="text"/> in <paramref name="font"/> (a struct TextFont) with
+    /// the top-left corner at (x, y) in <paramref name="color"/>, only the set pixels (JAM1), as graphics Text would. The line is drawn
+    /// with Text into a one-plane bitmap in memory (that drawing is done by the CPU and works), then put on the screen with
+    /// <see cref="Template"/> (BltPattern), because Text straight onto the graphics card screen draws nothing in the VM (Fonts.Draw).
+    /// <paramref name="width"/> is the TextLength of the line; glyph pixels outside width x height are left out.
+    /// </summary>
+    internal static void TextStrip(void* font, string text, int count, int width, int height, int baseline, int x, int y, int color)
+    {
+        if (width <= 0 || height <= 0 || _rastPort == null) return;
+        // A 16-pixel margin on both sides: the rast port has no layer, so a kerned or slanted glyph that reaches outside the line
+        // still writes inside the strip.
+        int bytesPerRow = ((width + 32 + 15) / 16) * 2;
+        uint size = (uint)(bytesPerRow * height);
+        if (_textRp == null || _textBitMap == null)
+        {
+            // Both or neither: if one allocation failed, free the other, so the next call starts again from nothing (no
+            // write through a null bitmap, no leak).
+            _textRp = Mem.AllocFast((uint)Layout.RastPortSize);
+            _textBitMap = Mem.AllocFast((uint)Layout.BitMapSize);
+            if (_textRp == null || _textBitMap == null)
+            {
+                Mem.Free(_textRp);
+                _textRp = null;
+                Mem.Free(_textBitMap);
+                _textBitMap = null;
+                return;
+            }
+            Graphics.InitRastPort(_textRp);
+        }
+        if (size > _textSize)
+        {
+            Graphics.WaitBlit();
+            Mem.Free(_textPlane);
+            _textPlane = Mem.AllocChip(size);
+            _textSize = _textPlane == null ? 0 : size;
+            if (_textPlane == null) return;
+        }
+        for (uint i = 0; i < size; i++) _textPlane[i] = 0;
+        byte* bb = _textBitMap;
+        for (int i = 0; i < Layout.BitMapSize; i++) bb[i] = 0;
+        *(ushort*)(bb + 0) = (ushort)bytesPerRow;      // BytesPerRow
+        *(ushort*)(bb + 2) = (ushort)height;           // Rows
+        bb[5] = 1;                                     // Depth
+        *(byte**)(bb + 8) = _textPlane;                // Planes[0]
+        *(void**)(_textRp + Layout.RastPortBitMap) = bb;
+        Graphics.SetFont(_textRp, font);
+        Graphics.SetAPen(_textRp, 1);
+        Graphics.SetDrMd(_textRp, 0);
+        Graphics.Move(_textRp, 16, baseline);
+        Graphics.Text(_textRp, text, count);
+        Graphics.WaitBlit();
+        Template(_textPlane + 2, bytesPerRow, width, height, x, y, color);
+    }
 
     private static byte* ZeroPlane(uint size)
     {

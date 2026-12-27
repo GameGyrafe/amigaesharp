@@ -152,6 +152,19 @@ public static unsafe class Fonts
             while (count > 0 && x + Graphics.TextLength(rp, text, count) > Video.DrawWidth) count--;
             if (count == 0) return;
         }
+#if MORPHOS
+        // In the MorphOS VM (QEMU's emulated Rage 128) Text in JAM1 or JAM2 draws nothing on a Video screen (a graphics card screen):
+        // the driver sends the glyphs as a template, which the emulated card ignores (issue #197; COMPLEMENT does draw). So the line is
+        // drawn into a one-plane bitmap in memory and put on the screen with the template blit that works there (Video.TextStrip).
+        uint mode = Graphics.GetDrMd(rp);
+        if ((mode & 2) == 0)
+        {
+            int width = Graphics.TextLength(rp, text, count);
+            if ((mode & 1) != 0) Video.FillRect(x, y, width, font.Height, (int)Graphics.GetBPen(rp));   // JAM2: the cells in the B pen
+            Video.TextStrip((void*)font.Handle, text, count, width, font.Height, font.Baseline, x, y, color);
+            return;
+        }
+#endif
         Graphics.SetAPen(rp, color);
         Graphics.Move(rp, x + Video.DrawOffsetX, y + Video.DrawOffsetY + font.Baseline);
         Graphics.Text(rp, text, count);

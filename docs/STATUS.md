@@ -10,6 +10,46 @@ The minimum system is now an **Amiga 1200: 68020, AGA, 2 MB chip RAM, Kickstart 
 - **Kept on purpose:** `HasAga()` and `HasRtg()` with their fallbacks. A classic A1200 always has AGA, but PowerPC, RTG-only and AROS targets may not, so the checks stay as the portable way to ask. **Not yet done:** using 68020 instructions deliberately and AROS (a new target, untested).
 - Verified after the change: all 17 samples built with `-m68020` and run on Kickstart 3.1 (A1200) in FS-UAE: 300 `ok` lines, no `FAIL` (the script shows only the last 25 lines of each sample, so long ones are truncated), 136 unit tests pass. Not verified: PowerPC, real hardware, a 68000/Kickstart 2.04 run (no longer supported).
 
+## MorphOS: Fonts text shows in the VM (issue #197)
+
+`Fonts.Draw` (graphics `Text` with a ROM or disk font, `samples/fonts`) drew nothing on a `Video` screen in the MorphOS 3.21 VM. A probe
+in the VM (ReadPixel dumps of the text rectangle and a QMP screenshot looked at with `tools/shotmap.py`) showed:
+
+- On a `Video` screen (a card screen, depth 2) `Text` in JAM1 and JAM2 leaves every pixel of the text rectangle at colour 0 (ReadPixel
+  dump); COMPLEMENT draws the glyphs. A first probe at depths 1, 3 and 8 counted pixels that were not colour 0 and got the same count
+  for JAM1, JAM2 and a rectangle without text, so it says nothing either way (those depths were not dumped). So it is the same gap as BltTemplate in issue #189 (the glyphs go to the
+  card as a template, which QEMU's emulated Rage 128 does not carry out); not checked on real hardware.
+- `Text` into a one-plane bitmap of the program's own in memory (no card) draws the glyphs, and BltPattern with that plane as the mask
+  puts the same pixels on the card screen (read back).
+- On the Workbench screen (24-bit, a window of the program's own, before Ambient starts) `Text` draws in every mode, and the GadTools
+  labels of `samples/gui` show in its screenshot. So system text on the Workbench screen is not affected; text on a program's own
+  pen-based screen is.
+
+Change (all `#if MORPHOS`, in `Fonts.Draw` and a new `Video.TextStrip`): in JAM1 or JAM2 the line is drawn with `Text` into a one-plane
+strip (chip-flagged memory, a rast port with no layer, a 16-pixel margin on both sides so kerned glyphs stay inside it; allocated once,
+grown when needed, freed by `Video.Close`), then put on the screen with `Video.Template` (BltPattern). JAM2 first fills the character
+cells (TextLength x font height) in the B pen, as `Text` does. COMPLEMENT keeps the plain `Text`. New bindings `Graphics.GetDrMd` and
+`Graphics.GetBPen` (graphics v39, vectors from the toolchain image's fd), only called on MorphOS. Limits: glyph pixels outside the
+TextLength x height box are left out, and a line with x or y below 0 is not drawn (Template's rule; the window clipped such text before).
+
+Verified (2026-12-27, MorphOS 3.21 in QEMU 10.2.1 pegasos2, the maintainer's VM, `ESHARP_MORPHOS_VM=<vm dir>`, `--docker
+esharp-amiga-toolchain`):
+- `esharp test samples/fonts --target morphos`: host 8 ok, MorphOS 8 ok, 0 FAIL, return code 0, they agree ("text was drawn in
+  topaz" and "nothing was drawn below it" pass; no ruby font in the VM's FONTS:, so the disk-font line is skipped there).
+- `esharp run samples/fonts --target morphos --screenshot`: "Hello from topaz 8" in white at (8, 24) in the 640x480 mode, on its
+  colour-0 cells. The rest of that screen shows a green-olive colour, not the colour 0 set by the sample (the sample never clears
+  the screen; not looked into).
+- `esharp test samples/textspeed --target morphos`: 1 ok, 0 FAIL, they agree (it uses `Font`, already on BltPattern since #189; its
+  screenshot shows the lines of text). `samples/fontasset` re-run: host 21 ok, MorphOS 21 ok.
+- `samples/gui --target morphos --screenshot` (no input, so it ran into the 60 s timeout as expected): the window and its GadTools
+  labels show text.
+- The generated C of `fonts`, `textspeed`, `cards`, `gui` and `fontasset` (`build --emit-only`) is byte-identical to main on m68k, os4,
+  aros and sdl (fonts and gui have no sdl build); it changes on MorphOS only. `dotnet test`: 1062 passed, 4 skipped, 0 failed; new:
+  `CEmitterTests.Fonts_sample_compiles_for_morphos_with_text_through_a_one_plane_strip`.
+
+Not verified: disk fonts on MorphOS (none of ruby's size in the VM), proportional, styled or outline fonts there, `Fonts.Draw` with double
+buffering on MorphOS, real hardware and other MorphOS display drivers, and whether the colours of the screenshot are the palette's.
+
 ## MorphOS: drawing on the screen in the VM (issue #189)
 
 `samples/fontasset` (14 ok, 7 FAIL) and `samples/dbuffer` (24 ok, 6 FAIL) now pass on MorphOS 3.21 in the VM. Found with small probe
@@ -21,8 +61,8 @@ mode, the screen bitmap is not planar), whatever depth is asked for (3, 4 and 8 
   the template to the card as host data (mono expansion), which QEMU 10.2's emulated card does not carry out. So it is an emulator gap,
   most likely not a MorphOS one (not checked on real hardware). BltPattern with the template as the mask, in JAM1 and the A pen, draws
   the same pixels there (read back and seen in the screenshot), so `Video.Template` (behind `Font` and `BitmapFont`) uses BltPattern
-  on MorphOS (`#if MORPHOS`); the other targets keep BltTemplate. The diskfont/topaz `Text` path (`Fonts`, `samples/fonts`) still
-  draws nothing in the VM: not changed, not verified.
+  on MorphOS (`#if MORPHOS`); the other targets keep BltTemplate. The diskfont/topaz `Text` path (`Fonts`, `samples/fonts`) is
+  fixed the same way since issue #197 (section above).
 - **A planar blit onto the card screen draws nothing** (BltBitMapRastPort and BltBitMap from a planar bitmap, full depth or not; the
   screen then shows an older picture where the blit went), while BltMaskBitMapRastPort from the same planar bitmap draws it. On
   MorphOS `Video.Blit`/`BlitRegion` now use BltMaskBitMapRastPort with a mask of all ones, and planes that a shallower image does not
