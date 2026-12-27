@@ -57,7 +57,10 @@ public class MorphOsVmTests
     {
         var a = MorphOsVm.QemuArgs("/vm", "/tmp/x/overlay.qcow2", "/o/estest.iso", "/o/serial.log", "/tmp/x/qmp.sock");
         string After(string opt) => a[a.IndexOf(opt) + 1];
-        Assert.Equal("pegasos2", After("-M"));
+        Assert.Equal("pegasos2,audiodev=snd0", After("-M"));
+        // the board's VIA AC97 needs a backend that takes its samples: without -audiodev QEMU's default one (on a host with no
+        // sound output) never did, so MorphOS's audio.device writes never finished (issue #199); "none" takes them in real time
+        Assert.Equal("none,id=snd0", After("-audiodev"));
         Assert.Equal("/vm/boot.img", After("-kernel").Replace('\\', '/'));
         Assert.DoesNotContain("-bios", a);                                   // QEMU's own Virtual Open Firmware
         Assert.DoesNotContain("-initrd", a);
