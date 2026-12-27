@@ -29,18 +29,22 @@ unregistered system slows down after 30 minutes, far longer than a test run).
 The command line the runner uses (QEMU 10.2 tested):
 
 ```
-qemu-system-ppc -M pegasos2 -m 1024 -kernel boot.img \
+qemu-system-ppc -M pegasos2,audiodev=snd0 -m 1024 -kernel boot.img \
   -drive if=none,id=hd,file=overlay.qcow2,format=qcow2 -device ide-hd,drive=hd,bus=ide.0 \
   -drive if=none,id=cd,file=estest.iso,format=raw,media=cdrom,readonly=on -device ide-cd,drive=cd,bus=ide.1 \
   -device ati-vga,romfile=,guest_hwcursor=true \
   -device pci-ohci,id=ohci -device usb-tablet,bus=ohci.0 -device usb-kbd,bus=ohci.0 \
-  -rtc base=localtime -display none -qmp unix:qmp.sock,server,nowait -serial file:serial.log
+  -audiodev none,id=snd0 -rtc base=localtime -display none -qmp unix:qmp.sock,server,nowait -serial file:serial.log
 ```
 
 - `ati-vga` with an empty `romfile` gives MorphOS a Rage 128 Pro; Ambient runs at 1920x1080 in 24 bit. `guest_hwcursor=true`
   draws the pointer into QMP `screendump` output, so a screenshot shows where a click went.
 - Input needs the extra PCI OHCI controller: MorphOS cannot use the board's own VIA USB, and with the PS/2 mouse the pointer
   moves but the buttons do nothing. The USB tablet gives absolute positions and the USB keyboard the keys.
+- Sound: the board's VIA AC97 (QEMU `via-ac97`) is what MorphOS plays through. It needs a QEMU sound backend that takes its samples:
+  without `-audiodev` QEMU picks a default one from the host, and on a host without sound output the card's DMA never moved, so every
+  audio.device write stayed busy for ever (issue #199). `-audiodev none` takes the samples in real time and plays nothing;
+  `-audiodev wav,id=snd0,path=out.wav` instead writes them to a file (44.1 kHz stereo), which is how the sound was checked.
 - The serial port gets the kernel log within about 2 s of the start; from the disk the desktop is up in under 45 s.
 - Warm reboots are not relied on: every run is a fresh QEMU start.
 

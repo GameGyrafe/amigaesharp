@@ -362,6 +362,9 @@ public static unsafe class Sound
         *(ushort*)(io + OffPeriod) = (ushort)period;
         *(ushort*)(io + OffVolume) = (ushort)(volume < 0 ? 0 : (volume > 64 ? 64 : volume));
         *(ushort*)(io + OffCycles) = (ushort)cycles;
+#if MORPHOS
+        Repeat(v, io, sample.Data, sample.Length, cycles);
+#endif
         Exec.BeginIO((void*)io);
         _pending[v] = true;
         return v;
@@ -372,6 +375,35 @@ public static unsafe class Sound
     {
         for (int v = 0; v < _open; v++) Halt(v);
     }
+
+#if MORPHOS
+    // MorphOS 3.21 (seen in the QEMU VM, issue #199): audio.device starts each cycle of a write on the next 20 ms step of
+    // its mixer, so a short sample repeated through ioa_Cycles plays once every 20 ms with silence in between (40 cycles
+    // of a 32-byte square took 0.9 s instead of 91 ms, and a loop buzzed at 50 Hz). A single long cycle plays at the right
+    // rate, so the repeats are written out into a buffer of each voice's own and sent as fewer, longer cycles.
+    private const int RepeatBytes = 65536;
+    private static nuint[] _repeat = new nuint[Voices];
+
+    private static void Repeat(int v, byte* io, byte* data, int length, int cycles)
+    {
+        if (cycles == 1 || length * 2 > RepeatBytes) return;
+        int k = RepeatBytes / length;                   // copies of the sample in the buffer
+        if (cycles > 0)
+        {
+            if (k > cycles) k = cycles;
+            while (cycles % k != 0) k--;                // the same number of cycles in the end
+        }
+        if (k < 2) return;
+        if (_repeat[v] == 0) _repeat[v] = (nuint)Mem.AllocFast(RepeatBytes);
+        byte* buffer = (byte*)_repeat[v];
+        if (buffer == null) return;                     // no memory: play it as it is, with the gaps
+        for (int c = 0; c < k; c++)
+            for (int i = 0; i < length; i++) buffer[c * length + i] = data[i];
+        *(void**)(io + OffData) = buffer;
+        *(uint*)(io + OffDataLength) = (uint)(length * k);
+        *(ushort*)(io + OffCycles) = (ushort)(cycles / k);
+    }
+#endif
 
     /// <summary>Stops everything and gives the channels back.</summary>
     public static void Close()
@@ -384,6 +416,9 @@ public static unsafe class Sound
             Mem.Free((byte*)_io[v]);
             _io[v] = 0;
         }
+#if MORPHOS
+        for (int v = 0; v < Voices; v++) { Mem.Free((byte*)_repeat[v]); _repeat[v] = 0; }
+#endif
         _open = 0;
         Mem.Free(_map);
         _map = null;

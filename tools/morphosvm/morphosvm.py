@@ -103,12 +103,13 @@ def qemu_args(vm, disk, disk_format, iso, serial, qmp, vnc=True):
     a = ['qemu-system-ppc']
     for d in data_dirs(vm):
         a += ['-L', d]
-    a += ['-M', 'pegasos2', '-m', '1024', '-kernel', os.path.join(vm, 'boot.img'),
+    a += ['-M', 'pegasos2,audiodev=snd0', '-m', '1024', '-kernel', os.path.join(vm, 'boot.img'),
           '-drive', f'if=none,id=hd,file={disk},format={disk_format}', '-device', 'ide-hd,drive=hd,bus=ide.0']
     if iso:
         a += ['-drive', f'if=none,id=cd,file={iso},format=raw,media=cdrom,readonly=on', '-device', 'ide-cd,drive=cd,bus=ide.1']
     a += ['-device', 'ati-vga,romfile=,guest_hwcursor=true',
           '-device', 'pci-ohci,id=ohci', '-device', 'usb-tablet,bus=ohci.0', '-device', 'usb-kbd,bus=ohci.0',
+          '-audiodev', 'none,id=snd0',     # the AC97 needs a backend that takes its samples (issue #199)
           '-rtc', 'base=localtime',
           '-display', 'vnc=127.0.0.1:2' if vnc else 'none',
           '-qmp', 'unix:' + qmp + ',server,nowait', '-serial', 'file:' + serial]

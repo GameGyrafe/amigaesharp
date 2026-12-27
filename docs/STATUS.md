@@ -99,7 +99,7 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
 | sample | host | MorphOS | result |
 | --- | --- | --- | --- |
 | aga | 6 ok | 6 ok, rc 0 | agree ("AGA chipset": the 8-bitplane screen, 256 colours, pixels and pen 255 pass) |
-| assets | 17 ok | 17 ok, rc 0 | agree (after the sound fix below; before: 16 ok, 1 FAIL) |
+| assets | 17 ok | 17 ok, rc 0 | agree (after the sound fix below; before: 16 ok, 1 FAIL; re-run after the #199 changes: 17 ok) |
 | asl | 4 ok | 3 ok, rc 0 | the file requester part is not run: it needs `RAM:asl-open` to exist, which the runner cannot create (host-only difference "the requester returned") |
 | boopsi | 37 ok | 37 ok, rc 0 | agree |
 | chipcheck | 6 ok | 6 ok, rc 0 | agree after a MorphOS skip (below; before: 2 ok, 4 FAIL) |
@@ -115,7 +115,7 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
 | rtg | 7 ok | 7 ok, rc 0 | agree |
 | rummy | 36 ok | 28 ok, rc 0 | the 28 checks before SHOT agree; the 8 after it are the host's simulated input; `run --input "screen 320,200;click 300,100;click 112,64;click 92,154;key 69"` delivered the three clicks at those pixels and Esc (exit 0); a shot after the stock click shows the table, the bot's backs, stock and pile, and 8 cards in the hand (shotmap) |
 | screen | 23 ok | 23 ok, rc 0 | agree |
-| sound | 21 ok | 20 ok, 1 FAIL, rc 0 | after the channel fix below; the one FAIL is "the voice is free when the sample has finished" (writes never complete in the VM), issue #199 (before: 18 ok, 3 FAIL) |
+| sound | 21 ok | 21 ok, rc 0 | agree after the channel fix, the runner's `-audiodev none` and the MorphOS repeat buffer (below, issue #199; before: 18 ok, 3 FAIL, then 20 ok, 1 FAIL) |
 | timing | 10 ok | 8 ok, 2 skipped, rc 0 | agree after a MorphOS skip of the two frame-rate checks (below, issue #203; before: 1 FAIL) |
 | guiclass | 9 ok | 8 ok | the one check the target lacks is the host-only "OnClicked twice and OnChanged once" (the host script clicks twice and changes a field; the target run is one Hello click and the close, so it has the `#if AMIGA` reply and close checks only); `run --input "click 206,93;click 52,40"` (as for gui): Hello clicked, `OnClicked`, close, "reply: Hello, Amiga!" |
 | packages/TweenDemo | 22 ok | 22 ok, rc 0 | agree; sources only (a scratch feed, `EsPrecompile=false`) |
@@ -130,6 +130,19 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
     (read back from the IORequest), so the third took the first one's channel and its write failed at once with ADIOERR_NOALLOCATION
     (-10). Asking for one fixed channel per voice (`#if AROS || MORPHOS`) fixes that: "a playing voice is busy", the looping sample and two
     voices now pass.
+  - Sound writes that never finished (issue #199): the cause was the VM, not MorphOS or E#. The pegasos2 board has a VIA AC97 (QEMU's
+    `via-ac97`, PCI 00:0c.5) and MorphOS drives it, but without `-audiodev` QEMU picks a default sound backend from the host, and on a host
+    with no sound output that backend never took the AC97's samples, so the card's DMA did not move and audio.device never replied (a probe:
+    every write still busy after 400 `Dos.Delay(1)` calls). The runner now passes `-audiodev none,id=snd0` and `-M pegasos2,audiodev=snd0`:
+    QEMU's `none` backend takes the samples in real time without playing them. With it (and with `wav`, which writes what the card plays to
+    a file) the writes finish. The `wav` capture showed a second thing: MorphOS's audio.device starts each cycle of a write on the next 20 ms
+    step of its mixer, so a 32-byte square repeated 40 times through `ioa_Cycles` came out as 40 single cycles 20 ms apart (0.9 s instead of
+    91 ms), and a looping 32-byte sample buzzed at 50 Hz instead of 440 Hz. A single long cycle plays right: a 1280-byte square at period
+    251 lasted 90.6 ms in the capture. So on MorphOS `Sound.Play` writes the repeats of a short sample into a 64 KB buffer of the voice's own
+    and sends fewer, longer cycles (`#if MORPHOS`; a count of cycles is kept exact, a loop gets as many copies as fit, so it restarts with a
+    gap every 64 KB instead of every cycle). Captured again after the change: the 40 cycles came out as one tone of 439 Hz and a loop as
+    504 ms of 441 Hz without a gap. In that capture the first sound after `Open` lost about its first 20 ms (70.6 ms of the 90.6), not looked
+    into. Whether real Pegasos hardware or another MorphOS machine behaves the same: not verified (nothing was heard, only captured).
   - `samples/chipcheck`: `AvailMem(MEMF_CHIP)` does not go down by an allocation on MorphOS (drop 0, as in `samples/memory`), so the four
     drop checks are skipped there (they still print the drops).
   - `samples/controls`: MorphOS's lowlevel.library keeps answering "game controller" for port 1 after `Joystick.Force(1, false)`
@@ -146,11 +159,13 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
   ("Exception 3 ... Illegal Data Access at 00000000 ... Store is not allowed", the stack history with `ESTEST:crash [Hunk 1 Offset ...]`),
   the shell's program ended, the run went on to the end of its time and the screen was the plain desktop. `esharp addr` for MorphOS was not tried
   (Trace.Where prints "no code offset on this target yet").
-- **Tests:** `dotnet test` 1061 passed, 4 skipped, 0 failed (before the new tests); the new `MorphOsSampleTests` (sound channel per voice on morphos and aros but not m68k/os4, the chipcheck and timing skips only on morphos) 6 passed.
+- **Tests:** `dotnet test` 1061 passed, 4 skipped, 0 failed (before the new tests); the new `MorphOsSampleTests` (sound channel per voice on morphos and aros but not m68k/os4, the chipcheck and timing skips only on morphos) 6 passed. For #199: `dotnet test` 1072 passed, 4 skipped, 0 failed (the runner test now also checks `-audiodev none,id=snd0` and
+  `-M pegasos2,audiodev=snd0`; a new `MorphOsSampleTests` case checks that only the morphos C has the repeat buffer). The C of `sound` for
+  m68k, os4, aros, aros-i386 and sdl is byte for byte the same as before the change.
 - **Not run or not verified:** the interactive parts of `mui`, `muiclass` and `boopsi` (`--args WAIT`: with the text not drawn (#197) the
   buttons could not be found, one blind click on the close gadget did nothing); the asl file requester of `samples/asl`; a Workbench start by
   double-click (wbstart); precompiled package binaries on MorphOS; `fonts` and `textspeed` (issue #197); real hardware. The `[Interrupt]`
-  servers (#200), the audio.device writes (#199) and `Requester.Show` on the Workbench screen (#201) are open.
+  servers (#200) and `Requester.Show` on the Workbench screen (#201) are open; the audio.device writes (#199) are fixed (above).
 
 ## MorphOS shared libraries: `.library` from E# for `--target morphos` (issue #182, step 4)
 
