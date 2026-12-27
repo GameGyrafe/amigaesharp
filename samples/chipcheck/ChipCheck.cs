@@ -62,6 +62,8 @@ public static class Program
     {
 #if AMIGA && M68K && !ESHARP_HOSTC
         return drop == Expected(size);
+#elif MORPHOS
+        return true;   // MorphOS has no chip RAM of its own: AvailMem(MEMF_CHIP) does not go down by a chip allocation (drop 0 in the VM); the drops are only printed
 #else
         return drop >= size;
 #endif

@@ -301,9 +301,10 @@ public static unsafe class Sound
             *(ushort*)(io + OffCommand) = AdcmdAllocate;
             io[OffFlags] = AdIoNoWait;
             *(ushort*)(io + OffAllocKey) = 0;
-#if AROS
-            // AROS's audio.device shares its channels between allocations: with "any one channel" a later voice takes an earlier
-            // one's channel and that voice's writes fail with ADIOERR_NOALLOCATION. Asking for one fixed channel per voice avoids that.
+#if AROS || MORPHOS
+            // the audio.device of AROS and MorphOS shares its channels between allocations: with "any one channel" a
+            // later voice takes an earlier one's channel (MorphOS 3.21: units 1, 2, 1, 2) and that voice's writes fail with
+            // ADIOERR_NOALLOCATION. Asking for one fixed channel per voice avoids that.
             _map[0] = (byte)(1 << v);
             *(uint*)(io + OffDataLength) = 1;
 #else
