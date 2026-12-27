@@ -120,7 +120,7 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
 | guiclass | 9 ok | 8 ok | the one check the target lacks is the host-only "OnClicked twice and OnChanged once" (the host script clicks twice and changes a field; the target run is one Hello click and the close, so it has the `#if AMIGA` reply and close checks only); `run --input "click 206,93;click 52,40"` (as for gui): Hello clicked, `OnClicked`, close, "reply: Hello, Amiga!" |
 | packages/TweenDemo | 22 ok | 22 ok, rc 0 | agree; sources only (a scratch feed, `EsPrecompile=false`) |
 | packages/CounterDemo | 9 ok | 9 ok, rc 0 | agree |
-| requester | 2 ok | 3 ok | the run counts one more than the test: `--args SCREEN` adds the check "game screen opens" (without it host and target both give 2: button counts, the chosen button); with `--args "SCREEN ANSWER=n"` on a 320x256 screen the three buttons were found by shotmap and clicked: answers 0, 1, 2 each "ok the chosen button". On the Workbench screen no window showed (issue #201), not verified there |
+| requester | 2 ok | 3 ok | the run counts one more than the test: `--args SCREEN` adds the check "game screen opens" (without it host and target both give 2: button counts, the chosen button); with `--args "SCREEN ANSWER=n"` on a 320x256 screen the three buttons were found by shotmap and clicked: answers 0, 1, 2 each "ok the chosen button". On the Workbench screen (issue #201) the requester does open, with no code change: it appears only some seconds after SHOT (a screenshot right after SHOT, or a few small moves, shows the empty desktop; the run was misread as "no window"), is small (about 150x105 pixels in the 1920x1080 display, centred), has its text missing (#197) and shows the three buttons as plain bars. After 8 pairs of small moves, clicks at x 905, 978 and 1028 (y 580) answered 0, 1 and 2, each with "ok the chosen button" (VM run, 2026-12-27); the game-screen case ("SCREEN ANSWER=1") still answered 1 |
 | filereq | 1 ok | 2 ok | the target has one extra check, "a file to pick is written" (`RAM:filereq-hello.txt`, `#if AMIGA`), before the one both sides have; the requester opens on the Workbench screen (its text is not drawn, #197): `key 68` (Return) picked `RAM:filereq-hello.txt` ("picked RAM:filereq-hello.txt", also with `SAVE`), `key 69` (Esc) gave "result: cancelled" |
 | wbstart | 0 ok | 0 ok | `run --args "SEED=7 AUTO" --input "click 52,40"`: "arguments 2, SEED 7, AUTO yes, stack (not read)", the close gadget ends it (exit 0). Started from a shell, not by double-click on the icon: not verified |
 
@@ -150,7 +150,7 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
 - **Not run or not verified:** the interactive parts of `mui`, `muiclass` and `boopsi` (`--args WAIT`: with the text not drawn (#197) the
   buttons could not be found, one blind click on the close gadget did nothing); the asl file requester of `samples/asl`; a Workbench start by
   double-click (wbstart); precompiled package binaries on MorphOS; `fonts` and `textspeed` (issue #197); real hardware. The `[Interrupt]`
-  servers (#200), the audio.device writes (#199) and `Requester.Show` on the Workbench screen (#201) are open.
+  servers (#200) and the audio.device writes (#199) are open.
 
 ## MorphOS shared libraries: `.library` from E# for `--target morphos` (issue #182, step 4)
 
