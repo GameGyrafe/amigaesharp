@@ -101,6 +101,7 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
   ("Exception 3 ... Illegal Data Access at 00000000 ... Store is not allowed", the stack history with `ESTEST:crash [Hunk 1 Offset ...]`),
   the shell's program ended, the run went on to the end of its time and the screen was the plain desktop. `esharp addr` for MorphOS was not tried
   (Trace.Where prints "no code offset on this target yet").
+- **Tests:** `dotnet test` 1061 passed, 4 skipped, 0 failed (before the new tests); the new `MorphOsSampleTests` (sound channel per voice on morphos and aros but not m68k/os4, the chipcheck and timing skips only on morphos) 6 passed.
 - **Not run or not verified:** the interactive parts of `mui`, `muiclass` and `boopsi` (`--args WAIT`: with the text not drawn (#197) the
   buttons could not be found, one blind click on the close gadget did nothing); the asl file requester of `samples/asl`; a Workbench start by
   double-click (wbstart); precompiled package binaries on MorphOS; `fonts` and `textspeed` (issue #197); real hardware. The `[Interrupt]`
