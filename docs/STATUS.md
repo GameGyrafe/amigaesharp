@@ -165,7 +165,7 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
 - **Not run or not verified:** the interactive parts of `mui`, `muiclass` and `boopsi` (`--args WAIT`: with the text not drawn (#197) the
   buttons could not be found, one blind click on the close gadget did nothing); the asl file requester of `samples/asl`; a Workbench start by
   double-click (wbstart); precompiled package binaries on MorphOS; `fonts` and `textspeed` (issue #197); real hardware. The `[Interrupt]`
-  servers (#200) are open; `Requester.Show` on the Workbench screen (#201) works (below) and the audio.device writes (#199) are fixed (above).
+  servers (#200) are open; `Requester.Show` on the Workbench screen (#201) works (the requester row of the table above) and the audio.device writes (#199) are fixed (above).
 
 ## MorphOS shared libraries: `.library` from E# for `--target morphos` (issue #182, step 4)
 
