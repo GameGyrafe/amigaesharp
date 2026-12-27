@@ -54,7 +54,7 @@ MorphOS, and speed of the masked blit against the plain one.
 
 Every sample under `samples/` was run on MorphOS 3.21 in the VM except `fonts` and `textspeed` (issue #197) and the ones already
 listed in the runner section below. `esharp test --target morphos --docker esharp-amiga-toolchain` (host vs MorphOS) unless the line says
-`run`; "agree" means no differences and the return codes match.
+`run`; "agree" means no differences and the return codes match. Where the host and MorphOS counts differ, the row names the check that is only on one side (a run line has no host to compare, and `#if AMIGA` code adds or drops checks).
 
 | sample | host | MorphOS | result |
 | --- | --- | --- | --- |
@@ -76,12 +76,12 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
 | rummy | 36 ok | 28 ok, rc 0 | the 28 checks before SHOT agree; the 8 after it are the host's simulated input; `run --input "screen 320,200;click 300,100;click 112,64;click 92,154;key 69"` delivered the three clicks at those pixels and Esc (exit 0); a shot after the stock click shows the table, the bot's backs, stock and pile, and 8 cards in the hand (shotmap) |
 | screen | 23 ok | 23 ok, rc 0 | agree |
 | sound | 21 ok | 20 ok, 1 FAIL, rc 0 | after the channel fix below; the one FAIL is "the voice is free when the sample has finished" (writes never complete in the VM), issue #199 (before: 18 ok, 3 FAIL) |
-| timing | 10 ok | 8 ok, 2 skipped, rc 0 | agree after a MorphOS skip (below; before: 1 FAIL) |
-| guiclass | 9 ok | 8 ok | `run --input "click 206,93;click 52,40"` (as for gui): Hello clicked, `OnClicked`, close, "reply: Hello, Amiga!" |
+| timing | 10 ok | 8 ok, 2 skipped, rc 0 | agree after a MorphOS skip of the two frame-rate checks (below, issue #203; before: 1 FAIL) |
+| guiclass | 9 ok | 8 ok | the one check the target lacks is the host-only "OnClicked twice and OnChanged once" (the host script clicks twice and changes a field; the target run is one Hello click and the close, so it has the `#if AMIGA` reply and close checks only); `run --input "click 206,93;click 52,40"` (as for gui): Hello clicked, `OnClicked`, close, "reply: Hello, Amiga!" |
 | packages/TweenDemo | 22 ok | 22 ok, rc 0 | agree; sources only (a scratch feed, `EsPrecompile=false`) |
 | packages/CounterDemo | 9 ok | 9 ok, rc 0 | agree |
-| requester | 2 ok | 3 ok | with `--args "SCREEN ANSWER=n"` on a 320x256 screen the three buttons were found by shotmap and clicked: answers 0, 1, 2 each "ok the chosen button". On the Workbench screen no window showed (issue #201), not verified there |
-| filereq | 1 ok | 2 ok | the requester opens on the Workbench screen (its text is not drawn, #197): `key 68` (Return) picked `RAM:filereq-hello.txt` ("picked RAM:filereq-hello.txt", also with `SAVE`), `key 69` (Esc) gave "result: cancelled" |
+| requester | 2 ok | 3 ok | the run counts one more than the test: `--args SCREEN` adds the check "game screen opens" (without it host and target both give 2: button counts, the chosen button); with `--args "SCREEN ANSWER=n"` on a 320x256 screen the three buttons were found by shotmap and clicked: answers 0, 1, 2 each "ok the chosen button". On the Workbench screen no window showed (issue #201), not verified there |
+| filereq | 1 ok | 2 ok | the target has one extra check, "a file to pick is written" (`RAM:filereq-hello.txt`, `#if AMIGA`), before the one both sides have; the requester opens on the Workbench screen (its text is not drawn, #197): `key 68` (Return) picked `RAM:filereq-hello.txt` ("picked RAM:filereq-hello.txt", also with `SAVE`), `key 69` (Esc) gave "result: cancelled" |
 | wbstart | 0 ok | 0 ok | `run --args "SEED=7 AUTO" --input "click 52,40"`: "arguments 2, SEED 7, AUTO yes, stack (not read)", the close gadget ends it (exit 0). Started from a shell, not by double-click on the icon: not verified |
 
 - **Fixed (MorphOS only, the C of the other targets is unchanged, compared by bytes for sound, assets, controls, chipcheck and
@@ -94,8 +94,13 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
     drop checks are skipped there (they still print the drops).
   - `samples/controls`: MorphOS's lowlevel.library keeps answering "game controller" for port 1 after `Joystick.Force(1, false)`
     (kind 1 before and after), so that check accepts it there with a note.
-  - `samples/timing`: in the VM the paced frames last about 28 ms instead of 20 (50 waits took 1389 ms, WaitTOF does not wait), so ten frames
-    owe 13 steps; that check is skipped when the machine is not real time, as the one-second check already was.
+  - `samples/timing`: in the VM WaitTOF does not wait, so `Frame.WaitVBlank` paces with its own timer.device request (issue #57), but that
+    request comes back late: the frames last about 27 ms instead of 20 (50 waits took 1374 to 1652 ms; the OS4 VM gives 1000 ms with the same
+    code), so ten frames owe 13 steps. The machine is real time: in the same run `Dos.Delay(50)` took 1035 ms, while 20 x `Dos.Delay(1)`
+    took 1098 ms (about 55 ms each), so a short wait overshoots (coarse wake-ups in the VM's timer; not shown to be the same on real hardware).
+    That is not an E# pacing bug as far as the probes show, but whether `Frame.Pad` should finish the wait on the E clock is open (issue
+    #203); the two timing checks are skipped on MorphOS until then (the one-second check prints a note that still says "not running in real time",
+    which is the sample's generic wording).
 - **Crash on MorphOS (checked):** `run samples/crash --trace --serial f --args CRASH`: no trap was seen for the zero divide (the sample says PowerPC integer
   division by zero gives a result and has no fault; not checked further); the write through a null reference made MorphOS print an exception dump to the serial port
   ("Exception 3 ... Illegal Data Access at 00000000 ... Store is not allowed", the stack history with `ESTEST:crash [Hunk 1 Offset ...]`),

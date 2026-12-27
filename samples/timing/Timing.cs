@@ -53,8 +53,9 @@ public static class Program
         for (int i = 0; i < 10; i++) { Frame.WaitVBlank(); steps += timer.Update(); }
         Dos.PutStr($"10 frames owed {steps} steps\n");
 #if MORPHOS
-        // In the MorphOS VM the paced frames last about 28 ms instead of 20 (50 waits took 1389 ms), so ten of them owe 13 steps: skipped
-        // like the one-second check above when the machine is not running in real time.
+        // In the MorphOS VM WaitTOF does not wait and E#'s own timer.device fallback in Frame.WaitVBlank paces the frames, but its waits come
+        // back late (frames of about 27 ms instead of 20, ten of them owe 13 steps; the clock itself is real time, issue #203): skipped
+        // like the one-second check above while that is open.
         if (!realTime) Dos.PutStr("skip ten frames owe about ten steps at the frame rate\n");
         else
 #endif
