@@ -2210,7 +2210,7 @@ static __attribute__((unused)) int32_t MUI_DeleteCustomClass(void *mcc)
                 if (ImplicitBaseConstructor(b) is { } chosen)
                 {
                     // Issue #88: a constructor whose parameters are all optional gets their default values.
-                    var at = chosen.DeclaringSyntaxReferences.First().GetSyntax();
+                    var at = chosen.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() ?? c.DeclaringSyntaxReferences.First().GetSyntax();   // a base from metadata has no source
                     var defaults = chosen.Parameters.Select(p => DefaultArgument(p, at)).Prepend($"({TypeName(b)} *){self}");
                     sb.Append($"{FuncName(chosen)}_init({string.Join(", ", defaults)}); ");
                 }
@@ -5102,11 +5102,15 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
             case ulong ul: return ul.ToString(CultureInfo.InvariantCulture) + "ULL";
             case byte or sbyte or short or ushort:
                 return Convert.ToString(value, CultureInfo.InvariantCulture)!;
-            case float f: return f.ToString("R", CultureInfo.InvariantCulture) + "f";
-            case double d: return d.ToString("R", CultureInfo.InvariantCulture);
+            case float f: return FloatingLiteral(f.ToString("R", CultureInfo.InvariantCulture)) + "f";
+            case double d: return FloatingLiteral(d.ToString("R", CultureInfo.InvariantCulture));
             default: return Convert.ToString(value, CultureInfo.InvariantCulture) ?? "0";
         }
     }
+
+    /// <summary>A whole number written as a C floating constant: "2" becomes "2.0" (C reads 2f as no number at all, and 2 as an int).</summary>
+    private static string FloatingLiteral(string text) =>
+        text.IndexOfAny(['.', 'E', 'e', 'N', 'I']) < 0 ? text + ".0" : text;
 
     /// <summary>C string literal. Characters above 0x7F are written as Latin-1 octal bytes, as the Amiga expects.</summary>
     private static string CString(string s)

@@ -823,7 +823,7 @@ internal sealed partial class CEmitter
         foreach (var (a, k) in ByPosition(args, m).Select(a => (a, k: ParameterIndex(a, args.IndexOf(a), m))))
             slots[k] = Argument(a, m);
         foreach (var p in omitted) slots[m.Parameters.IndexOf(p)] = DefaultArgument(p, at);   // not p.Ordinal: a reduced extension method counts its receiver there
-        return slots.Select(s => s ?? "0");
+        return slots.Select((s, k) => s ?? Unsupported(at, $"a call of '{m.Name}' without an argument for '{m.Parameters[k].Name}'"));
     }
 
     /// <summary>The C value of the default of optional parameter <paramref name="p"/>, passed for an argument a call leaves out (issue #88).</summary>

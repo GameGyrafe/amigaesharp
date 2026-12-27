@@ -63,12 +63,14 @@ static int I(in int x = 42) { return x; }";
     {
         const string members = @"
 static int D(double d = 2.5) { return (int)(d * 2); }
-static int Fl(float f = 1.5f) { return (int)(f * 2); }";
-        var c = CompileOk(Program(members, @"Dos.PutStr($""{D()} {Fl()}\n"");"), new CompileOptions { AllowFloat = true });
+static int Fl(float f = 1.5f) { return (int)(f * 2); }
+static int W(float f = 2, double d = 3) { return (int)(f / 4 * 10 + d / 2 * 100); }";
+        // Whole-number defaults and literals are written with a fraction ("2.0f"): "2f" is not a C number, and "3" would be an int.
+        var c = CompileOk(Program(members, @"float lit = 2f; Dos.PutStr($""{D()} {Fl()} {W()} {(int)(lit / 4 * 10)}\n"");"), new CompileOptions { AllowFloat = true });
         if (!HasGcc) return;
         var (code, output) = RunWithHostGcc(c);
         Assert.Equal(0, code);
-        Assert.Equal("5 3\n", output);
+        Assert.Equal("5 3 155 5\n", output);
     }
 
     [Fact]
@@ -98,6 +100,36 @@ delegate int Op(int x = 7);
 static int Twice(int x) { return x * 2; }";
         const string body = @"Op op = Twice; Dos.PutStr($""{op()} {op(4)}\n"");";
         AssertRuns(Program(members, body), "14 8\n");
+    }
+
+    [Fact]
+    public void Raising_an_event_with_named_arguments_puts_each_where_its_parameter_is_and_runs_them_in_source_order()
+    {
+        const string members = @"
+public delegate void H(int a = 1, int b = 2, int c = 3);
+public class Src
+{
+    public event H Ev;
+    public void Raise() { Ev(c: 8); }
+    public void RaiseOpt() { Ev?.Invoke(c: 9); }
+    public void Skip() { Ev(b: 5); }
+    public void Swap() { Ev(b: 2, a: 1); }
+    public void Order() { Ev(c: P.Next(7), a: P.Next(4)); }
+    public void All() { Ev(); }
+}
+static int Log;
+static int Seq;
+public static int Next(int v) { Seq = Seq * 10 + v; return v; }";
+        const string body = @"
+Src s = new Src();
+s.Ev += (a, b, c) => { Log = Log * 1000 + a * 100 + b * 10 + c; };
+s.Raise(); Dos.PutStr($""{Log} ""); Log = 0;
+s.RaiseOpt(); Dos.PutStr($""{Log} ""); Log = 0;
+s.Skip(); Dos.PutStr($""{Log} ""); Log = 0;
+s.Swap(); Dos.PutStr($""{Log} ""); Log = 0;
+s.Order(); Dos.PutStr($""{Log} {Seq} ""); Log = 0;
+s.All(); Dos.PutStr($""{Log}\n"");";
+        AssertRuns(Program(members, body), "128 129 153 123 427 74 123\n");
     }
 
     #endregion

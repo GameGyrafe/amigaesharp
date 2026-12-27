@@ -1727,14 +1727,20 @@ internal sealed partial class CEmitter
         var dt = CType(ev.Type, at);
         var e = $"_ev{++_temp}";
         var sb = new StringBuilder($"({{ es_event *{e} = &({place}); ");
-        var names = new List<string> { $"{e}->items[{e}_i].env" };
+        // The arguments go into temporaries in the order written (C# runs them so), then to the handlers in parameter order: a named
+        // argument goes where its parameter is, and a left-out optional parameter gets its default (issue #88).
+        var slots = new string?[invoke.Parameters.Length];
         for (var i = 0; i < args.Arguments.Count; i++)
         {
-            var tmp = $"{e}_a{i}";
-            sb.Append($"{Decl(invoke.Parameters[i].Type, tmp, at)} = {Expr(args.Arguments[i].Expression, top: true)}; ");
-            names.Add(tmp);
+            var k = ParameterIndex(args.Arguments[i], i, invoke);
+            var tmp = $"{e}_a{k}";
+            sb.Append($"{Decl(invoke.Parameters[k].Type, tmp, at)} = {Expr(args.Arguments[i].Expression, top: true)}; ");
+            slots[k] = tmp;
         }
-        names.AddRange(OmittedParameters(args.Arguments, invoke).Select(p => DefaultArgument(p, at)));   // issue #88
+        foreach (var p in OmittedParameters(args.Arguments, invoke)) slots[invoke.Parameters.IndexOf(p)] = DefaultArgument(p, at);
+        var names = new List<string> { $"{e}->items[{e}_i].env" };
+        for (var k = 0; k < slots.Length; k++)
+            names.Add(slots[k] ?? Unsupported(at, $"raising event '{ev.Name}' without an argument for '{invoke.Parameters[k].Name}'"));
         sb.Append($"int32_t {e}_n = {e}->count; uint32_t {e}_s = es_event_begin({e}); ");
         sb.Append($"for (int32_t {e}_i = 0; {e}_i < {e}_n; {e}_i++) if ({e}->items[{e}_i].dead == 0 || {e}->items[{e}_i].dead > {e}_s) ((__typeof__((({dt} *)0)->fn)){e}->items[{e}_i].fn)({string.Join(", ", names)}); ");
         sb.Append($"es_event_end({e}); }})");
