@@ -1114,6 +1114,25 @@ Clock.Close();";
         Assert.Contains("OpenDiskFont(", r.C!);
         Assert.Contains("OpenFont(", r.C!);
         Assert.Contains("Text(", r.C!);
+        Assert.DoesNotContain("GetDrMd(", r.C!);
+    }
+
+    /// <summary>
+    /// MorphOS: Fonts.Draw draws the line with Text into a one-plane strip of its own and puts it on the screen with BltPattern, because
+    /// Text straight onto the screen draws nothing in the MorphOS VM (issue #197); JAM2 fills the cells in the B pen first.
+    /// </summary>
+    [Fact]
+    public void Fonts_sample_compiles_for_morphos_with_text_through_a_one_plane_strip()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "samples", "fonts", "Fonts.cs");
+        var r = EsCompiler.Compile(new[] { new SourceFile("Fonts.cs", File.ReadAllText(path)) }, Targets.Find("morphos")!.ToOptions());
+        Assert.True(r.Success, string.Join("\n", r.Diagnostics));
+        Assert.Contains("GetDrMd(", r.C!);
+        Assert.Contains("GetBPen(", r.C!);
+        Assert.Contains("InitRastPort(", r.C!);
+        Assert.Contains("BltPattern(", r.C!);
+        Assert.Contains("Text(", r.C!);
+        Assert.DoesNotContain("BltTemplate(", r.C!);
     }
 
     [Fact]
