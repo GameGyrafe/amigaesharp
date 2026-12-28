@@ -143,7 +143,7 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
 | keys | 8 ok | 8 ok, rc 0 | agree; `run --input "click 960,540;...;key ..."` showed the keys reaching the program |
 | mainargs | 0 ok, rc 5 | 0 ok, rc 5 | agree with `--args 'ONE "two words" RC=5'`: 3 arguments, the quoted one kept together, return code 5 on both |
 | mui | 32 ok | 32 ok, rc 0 | agree: MorphOS's own MUI (muimaster.library 22.4) runs the wrappers; `run --args WAIT` (issue #209, the window's text is drawn: title, "Hello", "Quit", labels, list lines read at `--step 1`): `click 895,385;click 975,436;click 940,460;key 68;click 920,605;click 990,385` gave "events: 1 Hello press(es), 2 slider change(s), last 43, 1 Return(s), list entry 1" and "mui: all ok" (without the name click and key 68: 0 Return(s)) |
-| muiclass | 26 ok | 26 ok, rc 0 | agree; `run --args "WAIT CLICKS"` (issue #209, window text drawn: "Custom classes" title, "Quit"): `click 850,560;down;rel -40,0;rel -40,0;up;click 1100,560;click 950,638` gave "level 6, slider 6, 2 click(s), 6 move(s); other graph 68, 1 click(s)", "ok a click reached a graph (MUIM_HandleEvent)", muiclass: all ok |
+| muiclass | 26 ok | 26 ok, rc 0 | agree; `run --args "WAIT CLICKS"` (issue #209, window text drawn: "Custom classes" title, "Quit"): `click 850,560;down;rel -40,0;rel -40,0;up;click 1100,560;click 950,638` gave "level 6, slider 6, 2 click(s), 6 move(s); other graph 68, 1 click(s)", "ok a click reached a graph (MUIM_HandleEvent)", muiclass: all ok; m68k with MUI 3.8 (FS-UAE, Kickstart 3.1, the AGENTS.md input line): "level 20, slider 20, 2 click(s), 9 move(s); other graph 17, 1 click(s)", muiclass: all ok |
 | muicheck | 0 ok | 0 ok, rc 0 | prints `muimaster.library 22.4` (no ok lines by design) |
 | rtg | 7 ok | 7 ok, rc 0 | agree |
 | rummy | 36 ok | 28 ok, rc 0 | the 28 checks before SHOT agree; the 8 after it are the host's simulated input; `run --input "screen 320,200;click 300,100;click 112,64;click 92,154;key 69"` delivered the three clicks at those pixels and Esc (exit 0); a shot after the stock click shows the table, the bot's backs, stock and pile, and 8 cards in the hand (shotmap) |
@@ -196,7 +196,7 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
   `-M pegasos2,audiodev=snd0`; a new `MorphOsSampleTests` case checks that only the morphos C has the repeat buffer). The C of `sound` for
   m68k, os4, aros, aros-i386 and sdl is byte for byte the same as before the change.
 - **Not run or not verified:** the asl file requester of `samples/asl`; a Workbench start by
-  double-click (wbstart); precompiled package binaries on MorphOS; `fonts` and `textspeed` (issue #197); a slider drag with `down`/`up` in boopsi on MorphOS; the m68k comparison of the `mui` and `muiclass` interactive runs (no MUI in the cache); real hardware. The `[Interrupt]`
+  double-click (wbstart); precompiled package binaries on MorphOS; `fonts` and `textspeed` (issue #197); a slider drag with `down`/`up` in boopsi on MorphOS; the m68k comparison of the `mui` interactive run (click positions not found on m68k; not run); real hardware. The `[Interrupt]`
   servers (#200) run (the interrupts row of the table above); `Requester.Show` on the Workbench screen (#201) works (the requester row of the table above) and the audio.device writes (#199) are fixed (above).
 
 ## MorphOS shared libraries: `.library` from E# for `--target morphos` (issue #182, step 4)
