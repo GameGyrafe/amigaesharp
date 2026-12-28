@@ -113,7 +113,7 @@ mode, the screen bitmap is not planar), whatever depth is asked for (3, 4 and 8 
 Verified (2026-12-26, MorphOS 3.21 in QEMU 10.2.1 pegasos2, the maintainer's VM; `esharp test --target morphos --docker
 esharp-amiga-toolchain` with `ESHARP_MORPHOS_VM=<vm dir>`): `samples/fontasset` host 21 ok, MorphOS 21 ok, 0 FAIL, return code 0, they
 agree; `samples/dbuffer` host 30 ok, MorphOS 30 ok, 0 FAIL, return code 0, they agree ("buffering: copy", about 1430 ms per 50
-frames, the VM is not real time); `samples/cards` 15 of 20 checks without input, 0 FAIL, as before. Screenshots (`run --screenshot`):
+frames, the VM is not real time; 997 and 993 ms since the frame pacing of issue #203); `samples/cards` 15 of 20 checks without input, 0 FAIL, as before. Screenshots (`run --screenshot`):
 fontasset shows every line of text, the scale 2 and 4 text, the wide red line and both captions in the corner of the 640 x 480 mode;
 dbuffer shows its last frame (bars, the moving bar, "DOUBLE BUFFER" and "COPY"). The other targets' C is unchanged in these paths
 (all under `#if MORPHOS`; the new BltPattern binding is not called there); re-run anyway: `esharp test` of fontasset and dbuffer on
@@ -149,7 +149,7 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
 | rummy | 36 ok | 28 ok, rc 0 | the 28 checks before SHOT agree; the 8 after it are the host's simulated input; `run --input "screen 320,200;click 300,100;click 112,64;click 92,154;key 69"` delivered the three clicks at those pixels and Esc (exit 0); a shot after the stock click shows the table, the bot's backs, stock and pile, and 8 cards in the hand (shotmap) |
 | screen | 23 ok | 23 ok, rc 0 | agree |
 | sound | 21 ok | 21 ok, rc 0 | agree after the channel fix, the runner's `-audiodev none` and the MorphOS repeat buffer (below, issue #199; before: 18 ok, 3 FAIL, then 20 ok, 1 FAIL) |
-| timing | 10 ok | 8 ok, 2 skipped, rc 0 | agree after a MorphOS skip of the two frame-rate checks (below, issue #203; before: 1 FAIL) |
+| timing | 10 ok | 10 ok, rc 0 | agree since issue #203 (frames paced to a grid of frame ends, below): 50 WaitVBlank calls took 1028, 1018 and 1024 ms in three runs, ten frames owed 9 steps; before: 8 ok, 2 skipped (and before that 1 FAIL) |
 | guiclass | 9 ok | 8 ok | the one check the target lacks is the host-only "OnClicked twice and OnChanged once" (the host script clicks twice and changes a field; the target run is one Hello click and the close, so it has the `#if AMIGA` reply and close checks only); `run --input "click 206,93;click 52,40"` (as for gui): Hello clicked, `OnClicked`, close, "reply: Hello, Amiga!" |
 | packages/TweenDemo | 22 ok | 22 ok, rc 0 | agree; sources only (a scratch feed, `EsPrecompile=false`) |
 | packages/CounterDemo | 9 ok | 9 ok, rc 0 | agree |
@@ -180,13 +180,25 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
     drop checks are skipped there (they still print the drops).
   - `samples/controls`: MorphOS's lowlevel.library keeps answering "game controller" for port 1 after `Joystick.Force(1, false)`
     (kind 1 before and after), so that check accepts it there with a note.
-  - `samples/timing`: in the VM WaitTOF does not wait, so `Frame.WaitVBlank` paces with its own timer.device request (issue #57), but that
-    request comes back late: the frames last about 27 ms instead of 20 (50 waits took 1374 to 1652 ms; the OS4 VM gives 1000 ms with the same
-    code), so ten frames owe 13 steps. The machine is real time: in the same run `Dos.Delay(50)` took 1035 ms, while 20 x `Dos.Delay(1)`
-    took 1098 ms (about 55 ms each), so a short wait overshoots (coarse wake-ups in the VM's timer; not shown to be the same on real hardware).
-    That is not an E# pacing bug as far as the probes show, but whether `Frame.Pad` should finish the wait on the E clock is open (issue
-    #203); the two timing checks are skipped on MorphOS until then (the one-second check prints a note that still says "not running in real time",
-    which is the sample's generic wording).
+  - `samples/timing` (issue #203): in the VM WaitTOF does not wait, so `Frame.WaitVBlank` paces with its own timer.device request (issue
+    #57). Padded from the previous frame's return, the frames lasted about 27 ms instead of 20 (50 waits took 1374 to 1652 ms; the OS4 VM gives
+    1000 ms with the same code), so ten frames owed 13 steps. Probes in the VM (temporary output, E clock read before and after each wait, 12
+    waits per length): a timer.device wait of 1, 2, 5, 10, 15 and 19 ms most often came back 0.15 to 0.5 ms late (1.15, 2.16, 5.23, 10.26,
+    15.18, 19.21 ms at best), but now and then 15 to 30 ms late (the longest 51 ms for a 15 ms wait), so the average was 1.2 to 4.5 ms for the
+    short waits and about 27 ms for the 15 and 19 ms ones. That is not a fixed granularity: a loop that only reads the E clock for one second
+    did not get the processor 19 times, for up to 30 ms each, at task priority 0 and also at 2, so the program's task simply does not run for
+    those stretches (another task or the emulation; not looked into further). No wait that starts from the previous return can make that up.
+    So on MorphOS (`#if MORPHOS`, only once the display is marked as one whose WaitTOF does not wait) each frame now ends one frame after the
+    previous frame's end, not after its return: a late frame is made up by a shorter next one. The wait is timer.device up to 1 ms before the
+    frame end (the usual lateness is under 0.5 ms), then a spin on the E clock (ReadEClock) of at most 3 ms to the end; a wait that came back
+    late does not spin, and a frame more than four frames late (a stall) starts the grid again from now instead of running a burst of frames
+    without waits. With it `esharp test samples/timing --target morphos` gives 10 ok, 0 FAIL in three runs (1028, 1018, 1024 ms for 50
+    frames, ten frames owe 9 steps) and the sample's MorphOS skip is gone; `samples/dbuffer` gives 30 ok (50 whole-screen frames 997 and 993
+    ms). AmigaOS 4 is unchanged (its VM already gives 1000 ms). Real MorphOS hardware: not verified (there WaitTOF may well wait, and then
+    none of this runs). Tests: `dotnet test` 1077 passed, 4 skipped, 0 failed, with a new case of the shimmed native timing test
+    (`morphoslate`: the MorphOS C against a shim whose every third timer wait comes back 25 ms late; 50 frames within 990 to 1030 ms,
+    1410 ms without the change). The C of timing, cards, hello and controls for m68k, os4, aros and sdl is byte for byte the same as before
+    (timing only in its `#line` numbers, as the sample lost its skip lines).
 - **Crash on MorphOS (checked):** `run samples/crash --trace --serial f --args CRASH`: no trap was seen for the zero divide (the sample says PowerPC integer
   division by zero gives a result and has no fault; not checked further); the write through a null reference made MorphOS print an exception dump to the serial port
   ("Exception 3 ... Illegal Data Access at 00000000 ... Store is not allowed", the stack history with `ESTEST:crash [Hunk 1 Offset ...]`),
