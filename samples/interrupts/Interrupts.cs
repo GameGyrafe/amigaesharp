@@ -7,7 +7,7 @@ namespace InterruptsSample;
 /// [InlineAsm] and [Interrupt]. The assembly methods have a 68020 body (and a PowerPC one); the host, sdl and AROS run their
 /// C# bodies, so the same checks pass everywhere. Two vertical blank servers count frames: one in a static field, one through
 /// its is_Data pointer; the main program reads the counts after waiting for frames. Prints "ok NAME" or "FAIL NAME".
-/// Interrupt servers are not supported on PowerPC yet and do not exist on sdl, so that part is left out there.
+/// Interrupt servers do not exist on sdl, so that part is left out there.
 /// </summary>
 public static unsafe class Program
 {
@@ -36,7 +36,7 @@ public static unsafe class Program
     [InlineAsm("move.l %[v],d1\nlsl.l #1,d1\nmove.l d1,(%[p])", Clobbers = "d1", Ppc = "add 0,%[v],%[v]\nstw 0,0(%[p])", PpcClobbers = "r0")]
     static void StoreDouble(int* p, int v) { *p = v * 2; }
 
-#if !SDL && !PPC
+#if !SDL
     static volatile int _ticks;
     static int[] _box = new int[1];                           // a static array does not move, so a server may keep its address
 
@@ -59,8 +59,8 @@ public static unsafe class Program
         StoreDouble(cells + 2, 21);
         Check(cells[2] == 42, "inline asm without a result stores through a pointer");
 
-#if SDL || PPC
-        Dos.PutStr("note: no [Interrupt] servers on this target (PowerPC: not supported yet; sdl: none), so that part is left out\n");
+#if SDL
+        Dos.PutStr("note: no [Interrupt] servers on sdl, so that part is left out\n");
 #else
         fixed (int* box = _box)
         {
