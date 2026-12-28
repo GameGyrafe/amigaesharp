@@ -20,6 +20,39 @@ The minimum system is now an **Amiga 1200: 68020, AGA, 2 MB chip RAM, Kickstart 
 Not verified: clang `-Wall -Werror` (CI's), the new tests under the sanitizers, any emulator, os4, AROS, MorphOS and real hardware.
 - **Re-verified after review (2026-12-27, rebased on main, same machine):** `OptionalArgumentTests` (13 tests) pass, including the new event test (`Ev(c: 8)`, `Ev?.Invoke(c: 9)`, `Ev(b: 5)`, `Ev(b: 2, a: 1)`, side effects in source order, `Ev()`), which fails without the `EventRaise` change (`812 912 513 213 742 74 123`); the floating-point test now covers `float f = 2`, `double d = 3` and the literal `2f`. `dotnet test`: 1077 passed, 11 skipped, 1 failed (the same `NewIconsTests` case, no `python3`, exit 9009). Not verified: as above.
 
+## PowerPC: `[Interrupt]` vertical blank servers on AmigaOS 4 and MorphOS (issue #200)
+
+`[Interrupt]` methods and `Interrupts.AddVBlank` / `RemoveVBlank` were `ES0099` (and `AddVBlank` returned -1) on the PowerPC targets.
+They now work there; sdl keeps its `ES0099`.
+- **MorphOS:** exec calls a server through the 68k emulation, as on the classic Amiga (is_Data in a1, the result in d0). `&M` is a
+  `const struct EmulLibEntry` gate with TRAP_LIB, the same kind `[HookEntry]` uses there; its function reads is_Data from `REG_A1` and
+  returns what `M_isr` returns (0 for a void method, so the chain goes on). The node stays NT_INTERRUPT.
+- **AmigaOS 4:** the server is native PowerPC. `Interrupts.AddVBlank` writes the node type NT_EXTINTERRUPT (20, a native server) instead of
+  NT_INTERRUPT, and `&M` is `M_os4(context, SysBase, is_Data)`, a C function that returns `M_isr(is_Data)`. The argument order (exception
+  context, SysBase, is_Data) is the one the VM run below confirms (the second server counts through its is_Data); the `struct Interrupt`
+  layout is the m68k one on both PowerPC systems (`#pragma pack(2)` in their headers), so `Layout`'s m68k offsets apply.
+- The extra declarations and functions are written only into the os4 and morphos C (`CEmitter.Asm.cs`, under `IsDefined("PPC")`, with
+  `#elif defined(__MORPHOS__)` / `#elif defined(__amigaos4__)` branches), so the m68k, AROS and sdl C is unchanged. `samples/interrupts`
+  now runs its interrupt part on every Amiga target (`#if !SDL`).
+
+Verified:
+- MorphOS 3.21 in the QEMU pegasos2 VM: `esharp test samples/interrupts --target morphos --docker esharp-amiga-toolchain`: host 14 ok,
+  MorphOS 14 ok, rc 0, "Host and MorphOS agree on every check"; both servers counted 25 in 25 frames, the removed server stopped, the
+  other kept running, and the program ended cleanly with the second server taken off by `[AtExit]`.
+- AmigaOS 4.1 in the QEMU pegasos2 VM: `esharp test samples/interrupts --target os4 --docker esharp-amiga-toolchain`: host 14 ok, OS4 14 ok,
+  rc 0, "Host and OS4 agree on every check"; 25 and 25 in 25 frames, as on MorphOS.
+- A1200, Kickstart 3.1 (40.069) in FS-UAE: `esharp test samples/interrupts --target m68k` still 14 ok on both sides.
+- Generated C (`build --emit-only`) of interrupts, hello, cards, boopsi, language, closures, gui and mui for m68k, aros and sdl is byte for
+  byte the same as before, except the sdl C of `samples/interrupts`, whose note line now says "no [Interrupt] servers on sdl". The os4 and
+  morphos C of those samples other than interrupts is unchanged too.
+- Unit tests (`CEmitterAsmTests`): the PowerPC text (the MorphOS gate, the AmigaOS 4 native server, none of it in the m68k or AROS C); both
+  PowerPC server forms called with host gcc as the system calls them (a stand-in emulation header for MorphOS's a1), is_Data passed and 0
+  returned for a void method; the os4 and morphos C compiled in the esharp-amiga-toolchain image with the target's flags (the server
+  symbol defined). `dotnet test`: 1076 passed, 4 skipped, 0 failed.
+
+Not verified: real PowerPC hardware (AmigaOS 4 or MorphOS), other interrupt chains than INTB_VERTB, the server's stack use on a busy
+system, and how many frames a vertical blank is on real hardware (in both VMs the chain ran once per frame of `Frame.Wait`).
+
 ## MorphOS: Fonts text shows in the VM (issue #197)
 
 `Fonts.Draw` (graphics `Text` with a ROM or disk font, `samples/fonts`) drew nothing on a `Video` screen in the MorphOS 3.21 VM. A probe
@@ -90,7 +123,7 @@ mode, the screen bitmap is not planar), whatever depth is asked for (3, 4 and 8 
 Verified (2026-12-26, MorphOS 3.21 in QEMU 10.2.1 pegasos2, the maintainer's VM; `esharp test --target morphos --docker
 esharp-amiga-toolchain` with `ESHARP_MORPHOS_VM=<vm dir>`): `samples/fontasset` host 21 ok, MorphOS 21 ok, 0 FAIL, return code 0, they
 agree; `samples/dbuffer` host 30 ok, MorphOS 30 ok, 0 FAIL, return code 0, they agree ("buffering: copy", about 1430 ms per 50
-frames, the VM is not real time); `samples/cards` 15 of 20 checks without input, 0 FAIL, as before. Screenshots (`run --screenshot`):
+frames, the VM is not real time; 997 and 993 ms since the frame pacing of issue #203); `samples/cards` 15 of 20 checks without input, 0 FAIL, as before. Screenshots (`run --screenshot`):
 fontasset shows every line of text, the scale 2 and 4 text, the wide red line and both captions in the corner of the 640 x 480 mode;
 dbuffer shows its last frame (bars, the moving bar, "DOUBLE BUFFER" and "COPY"). The other targets' C is unchanged in these paths
 (all under `#if MORPHOS`; the new BltPattern binding is not called there); re-run anyway: `esharp test` of fontasset and dbuffer on
@@ -111,27 +144,27 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
 | aga | 6 ok | 6 ok, rc 0 | agree ("AGA chipset": the 8-bitplane screen, 256 colours, pixels and pen 255 pass) |
 | assets | 17 ok | 17 ok, rc 0 | agree (after the sound fix below; before: 16 ok, 1 FAIL; re-run after the #199 changes: 17 ok) |
 | asl | 4 ok | 3 ok, rc 0 | the file requester part is not run: it needs `RAM:asl-open` to exist, which the runner cannot create (host-only difference "the requester returned") |
-| boopsi | 37 ok | 37 ok, rc 0 | agree |
+| boopsi | 37 ok | 37 ok, rc 0 | agree; `run --args WAIT` (issue #209, window text drawn: title, "Hello", "Quit" and the edit field's text read at `--step 1`): `click 67,69` (button), `click 230,93` (slider page), `click 200,120` and keys 64,1,2,10,10,68 (Amiga raw codes), `click 51,42` (close gadget) printed "1 click(s), 1 slider update(s), last position 55, 1 Return(s), 6 key(s) in the edit hook", "text accepted: Amiga 1200", boopsi: all ok; the m68k run (FS-UAE) with the m68k input gives the same kinds of events (button, slider, release, many slider updates for the drag)|
 | chipcheck | 6 ok | 6 ok, rc 0 | agree after a MorphOS skip (below; before: 2 ok, 4 FAIL) |
 | controls | 12 ok | 12 ok, rc 0 | agree after a MorphOS note (below; before: 1 FAIL) |
 | crash | 1 ok | 1 ok, rc 0 | agree; `run --trace --serial f --args CRASH`: see below |
 | hwinfo | 0 ok | 0 ok, rc 0 | prints its report (exec 51.67, graphics 51.14, intuition 60.50, dos 51.75, AGA yes, 1003110376 free fast bytes); no ok lines, so TEST FAILED on both sides, as for hello |
-| interrupts | 14 ok | 6 ok, rc 0 | the 6 `[InlineAsm]` checks agree; the 8 `[Interrupt]` checks are missing (not supported on PowerPC), issue #200 |
+| interrupts | 14 ok | 14 ok, rc 0 | agree since issue #200 (the `[Interrupt]` servers through a 68k gate; 25 and 25 in 25 frames); before: 6 ok, the 8 `[Interrupt]` checks missing |
 | keys | 8 ok | 8 ok, rc 0 | agree; `run --input "click 960,540;...;key ..."` showed the keys reaching the program |
 | mainargs | 0 ok, rc 5 | 0 ok, rc 5 | agree with `--args 'ONE "two words" RC=5'`: 3 arguments, the quoted one kept together, return code 5 on both |
-| mui | 32 ok | 32 ok, rc 0 | agree: MorphOS's own MUI (muimaster.library 22.4) runs the wrappers |
-| muiclass | 26 ok | 26 ok, rc 0 | agree |
+| mui | 32 ok | 32 ok, rc 0 | agree: MorphOS's own MUI (muimaster.library 22.4) runs the wrappers; `run --args WAIT` (issue #209, the window's text is drawn: title, "Hello", "Quit", labels, list lines read at `--step 1`): `click 895,385;click 975,436;click 940,460;key 68;click 920,605;click 990,385` gave "events: 1 Hello press(es), 2 slider change(s), last 43, 1 Return(s), list entry 1" and "mui: all ok" (without the name click and key 68: 0 Return(s)) |
+| muiclass | 26 ok | 26 ok, rc 0 | agree; `run --args "WAIT CLICKS"` (issue #209, window text drawn: "Custom classes" title, "Quit"): `click 850,560;down;rel -40,0;rel -40,0;up;click 1100,560;click 950,638` gave "level 6, slider 6, 2 click(s), 6 move(s); other graph 68, 1 click(s)", "ok a click reached a graph (MUIM_HandleEvent)", muiclass: all ok; m68k with MUI 3.8 (FS-UAE, Kickstart 3.1, the AGENTS.md input line): "level 20, slider 20, 2 click(s), 9 move(s); other graph 17, 1 click(s)", muiclass: all ok |
 | muicheck | 0 ok | 0 ok, rc 0 | prints `muimaster.library 22.4` (no ok lines by design) |
 | rtg | 7 ok | 7 ok, rc 0 | agree |
 | rummy | 36 ok | 28 ok, rc 0 | the 28 checks before SHOT agree; the 8 after it are the host's simulated input; `run --input "screen 320,200;click 300,100;click 112,64;click 92,154;key 69"` delivered the three clicks at those pixels and Esc (exit 0); a shot after the stock click shows the table, the bot's backs, stock and pile, and 8 cards in the hand (shotmap) |
 | screen | 23 ok | 23 ok, rc 0 | agree |
 | sound | 21 ok | 21 ok, rc 0 | agree after the channel fix, the runner's `-audiodev none` and the MorphOS repeat buffer (below, issue #199; before: 18 ok, 3 FAIL, then 20 ok, 1 FAIL) |
-| timing | 10 ok | 8 ok, 2 skipped, rc 0 | agree after a MorphOS skip of the two frame-rate checks (below, issue #203; before: 1 FAIL) |
+| timing | 10 ok | 10 ok, rc 0 | agree since issue #203 (frames paced to a grid of frame ends, below): 50 WaitVBlank calls took 1028, 1018 and 1024 ms in three runs, ten frames owed 9 steps; before: 8 ok, 2 skipped (and before that 1 FAIL) |
 | guiclass | 9 ok | 8 ok | the one check the target lacks is the host-only "OnClicked twice and OnChanged once" (the host script clicks twice and changes a field; the target run is one Hello click and the close, so it has the `#if AMIGA` reply and close checks only); `run --input "click 206,93;click 52,40"` (as for gui): Hello clicked, `OnClicked`, close, "reply: Hello, Amiga!" |
 | packages/TweenDemo | 22 ok | 22 ok, rc 0 | agree; sources only (a scratch feed, `EsPrecompile=false`) |
 | packages/CounterDemo | 9 ok | 9 ok, rc 0 | agree |
-| requester | 2 ok | 3 ok | the run counts one more than the test: `--args SCREEN` adds the check "game screen opens" (without it host and target both give 2: button counts, the chosen button); with `--args "SCREEN ANSWER=n"` on a 320x256 screen the three buttons were found by shotmap and clicked: answers 0, 1, 2 each "ok the chosen button". On the Workbench screen (issue #201) the requester does open, with no code change: it appears only some seconds after SHOT (a screenshot right after SHOT, or a few small moves, shows the empty desktop; the run was misread as "no window"), is small (about 150x105 pixels in the 1920x1080 display, centred), has its text missing (#197) and shows the three buttons as plain bars. After 8 pairs of small moves, clicks at x 905, 978 and 1028 (y 580) answered 0, 1 and 2, each with "ok the chosen button" (VM run, 2026-12-27); the game-screen case ("SCREEN ANSWER=1") still answered 1 |
-| filereq | 1 ok | 2 ok | the target has one extra check, "a file to pick is written" (`RAM:filereq-hello.txt`, `#if AMIGA`), before the one both sides have; the requester opens on the Workbench screen (its text is not drawn, #197): `key 68` (Return) picked `RAM:filereq-hello.txt` ("picked RAM:filereq-hello.txt", also with `SAVE`), `key 69` (Esc) gave "result: cancelled" |
+| requester | 2 ok | 3 ok | the run counts one more than the test: `--args SCREEN` adds the check "game screen opens" (without it host and target both give 2: button counts, the chosen button); with `--args "SCREEN ANSWER=n"` on a 320x256 screen the three buttons were found by shotmap and clicked: answers 0, 1, 2 each "ok the chosen button". On the Workbench screen (issue #201) the requester does open, with no code change: it appears only some seconds after SHOT (a screenshot right after SHOT, or a few small moves, shows the empty desktop; the run was misread as "no window"), is small (about 150x105 pixels in the 1920x1080 display, centred) and its text is drawn (issue #206: it was reported missing, but the text is only tiny, 7 pixel glyphs in a 1920x1080 display, and a coarse shotmap `--step` skips them; at `--step 1` and in a black/white dump of the screenshot the body reads "Quit the game?" and "100% sure? (% as typed)", the buttons "Yes", "Maybe", "No", with the same picture after 8 and after 25 pairs of small moves; the EasyStruct E# fills in was not the cause and no code changed). After 8 pairs of small moves, clicks at x 905, 978 and 1028 (y 580) answered 0, 1 and 2, each with "ok the chosen button" (VM run, 2026-12-27); the game-screen case ("SCREEN ANSWER=1") still answered 1 |
+| filereq | 1 ok | 2 ok | the target has one extra check, "a file to pick is written" (`RAM:filereq-hello.txt`, `#if AMIGA`), before the one both sides have; the requester opens on the Workbench screen and its text is drawn (issue #209: a screenshot after 12 pairs of small moves, looked at with `--step 1` and a black/white dump: the window title, the Parent/Drawer/File/Pattern labels and the buttons "OK" and "Cancel" read; the glyphs are 7 pixels high in the 1920x1080 display, so the earlier "not drawn" note was the same misreading as for the message requester, #206; the button labels sit a little left of the button centres, not looked into): clicking the buttons works: `click 685,842` (OK, with `--args EXPECT=RAM:filereq-hello.txt`) gave "picked RAM:filereq-hello.txt" and "ok the expected path was picked", `click 1286,842` (Cancel) gave "result: cancelled", Save mode (`--args "SAVE EXPECT=RAM:filereq-hello.txt"`, 16 pairs of moves; with 12 the click was lost once) picked it too; `key 68` (Return) picked `RAM:filereq-hello.txt` ("picked RAM:filereq-hello.txt", also with `SAVE`), `key 69` (Esc) gave "result: cancelled" |
 | wbstart | 0 ok | 0 ok | `run --args "SEED=7 AUTO" --input "click 52,40"`: "arguments 2, SEED 7, AUTO yes, stack (not read)", the close gadget ends it (exit 0). Started from a shell, not by double-click on the icon: not verified |
 
 - **Fixed (MorphOS only, the C of the other targets is unchanged, compared by bytes for sound, assets, controls, chipcheck and
@@ -157,13 +190,25 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
     drop checks are skipped there (they still print the drops).
   - `samples/controls`: MorphOS's lowlevel.library keeps answering "game controller" for port 1 after `Joystick.Force(1, false)`
     (kind 1 before and after), so that check accepts it there with a note.
-  - `samples/timing`: in the VM WaitTOF does not wait, so `Frame.WaitVBlank` paces with its own timer.device request (issue #57), but that
-    request comes back late: the frames last about 27 ms instead of 20 (50 waits took 1374 to 1652 ms; the OS4 VM gives 1000 ms with the same
-    code), so ten frames owe 13 steps. The machine is real time: in the same run `Dos.Delay(50)` took 1035 ms, while 20 x `Dos.Delay(1)`
-    took 1098 ms (about 55 ms each), so a short wait overshoots (coarse wake-ups in the VM's timer; not shown to be the same on real hardware).
-    That is not an E# pacing bug as far as the probes show, but whether `Frame.Pad` should finish the wait on the E clock is open (issue
-    #203); the two timing checks are skipped on MorphOS until then (the one-second check prints a note that still says "not running in real time",
-    which is the sample's generic wording).
+  - `samples/timing` (issue #203): in the VM WaitTOF does not wait, so `Frame.WaitVBlank` paces with its own timer.device request (issue
+    #57). Padded from the previous frame's return, the frames lasted about 27 ms instead of 20 (50 waits took 1374 to 1652 ms; the OS4 VM gives
+    1000 ms with the same code), so ten frames owed 13 steps. Probes in the VM (temporary output, E clock read before and after each wait, 12
+    waits per length): a timer.device wait of 1, 2, 5, 10, 15 and 19 ms most often came back 0.15 to 0.5 ms late (1.15, 2.16, 5.23, 10.26,
+    15.18, 19.21 ms at best), but now and then 15 to 30 ms late (the longest 51 ms for a 15 ms wait), so the average was 1.2 to 4.5 ms for the
+    short waits and about 27 ms for the 15 and 19 ms ones. That is not a fixed granularity: a loop that only reads the E clock for one second
+    did not get the processor 19 times, for up to 30 ms each, at task priority 0 and also at 2, so the program's task simply does not run for
+    those stretches (another task or the emulation; not looked into further). No wait that starts from the previous return can make that up.
+    So on MorphOS (`#if MORPHOS`, only once the display is marked as one whose WaitTOF does not wait) each frame now ends one frame after the
+    previous frame's end, not after its return: a late frame is made up by a shorter next one. The wait is timer.device up to 1 ms before the
+    frame end (the usual lateness is under 0.5 ms), then a spin on the E clock (ReadEClock) of at most 3 ms to the end; a wait that came back
+    late does not spin, and a frame more than four frames late (a stall) starts the grid again from now instead of running a burst of frames
+    without waits. With it `esharp test samples/timing --target morphos` gives 10 ok, 0 FAIL in three runs (1028, 1018, 1024 ms for 50
+    frames, ten frames owe 9 steps) and the sample's MorphOS skip is gone; `samples/dbuffer` gives 30 ok (50 whole-screen frames 997 and 993
+    ms). AmigaOS 4 is unchanged (its VM already gives 1000 ms). Real MorphOS hardware: not verified (there WaitTOF may well wait, and then
+    none of this runs). Tests: `dotnet test` 1077 passed, 4 skipped, 0 failed, with a new case of the shimmed native timing test
+    (`morphoslate`: the MorphOS C against a shim whose every third timer wait comes back 25 ms late; 50 frames within 990 to 1030 ms,
+    1410 ms without the change). The C of timing, cards, hello and controls for m68k, os4, aros and sdl is byte for byte the same as before
+    (timing only in its `#line` numbers, as the sample lost its skip lines).
 - **Crash on MorphOS (checked):** `run samples/crash --trace --serial f --args CRASH`: no trap was seen for the zero divide (the sample says PowerPC integer
   division by zero gives a result and has no fault; not checked further); the write through a null reference made MorphOS print an exception dump to the serial port
   ("Exception 3 ... Illegal Data Access at 00000000 ... Store is not allowed", the stack history with `ESTEST:crash [Hunk 1 Offset ...]`),
@@ -172,10 +217,9 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
 - **Tests:** `dotnet test` 1061 passed, 4 skipped, 0 failed (before the new tests); the new `MorphOsSampleTests` (sound channel per voice on morphos and aros but not m68k/os4, the chipcheck and timing skips only on morphos) 6 passed. For #199: `dotnet test` 1072 passed, 4 skipped, 0 failed (the runner test now also checks `-audiodev none,id=snd0` and
   `-M pegasos2,audiodev=snd0`; a new `MorphOsSampleTests` case checks that only the morphos C has the repeat buffer). The C of `sound` for
   m68k, os4, aros, aros-i386 and sdl is byte for byte the same as before the change.
-- **Not run or not verified:** the interactive parts of `mui`, `muiclass` and `boopsi` (`--args WAIT`: with the text not drawn (#197) the
-  buttons could not be found, one blind click on the close gadget did nothing); the asl file requester of `samples/asl`; a Workbench start by
-  double-click (wbstart); precompiled package binaries on MorphOS; `fonts` and `textspeed` (issue #197); real hardware. The `[Interrupt]`
-  servers (#200) are open; `Requester.Show` on the Workbench screen (#201) works (the requester row of the table above) and the audio.device writes (#199) are fixed (above).
+- **Not run or not verified:** the asl file requester of `samples/asl`; a Workbench start by
+  double-click (wbstart); precompiled package binaries on MorphOS; `fonts` and `textspeed` (issue #197); a slider drag with `down`/`up` in boopsi on MorphOS; the m68k comparison of the `mui` interactive run (click positions not found on m68k; not run); real hardware. The `[Interrupt]`
+  servers (#200) run (the interrupts row of the table above); `Requester.Show` on the Workbench screen (#201) works (the requester row of the table above) and the audio.device writes (#199) are fixed (above).
 
 ## MorphOS shared libraries: `.library` from E# for `--target morphos` (issue #182, step 4)
 
@@ -1778,8 +1822,8 @@ generic methods, ref parameters, 64-bit, float, bool, struct or class operands, 
 methods; any other `&Method` is `ES0099`) is the server address: on m68k a small assembly entry at the end of the file that pushes
 is_Data from a1, calls `M_isr` and does `tst.l d0` so the Z flag matches d0 (a void server returns 0 and the chain goes on); the C
 function keeps d2-d7/a2-a6 as exec wants. On AROS the address is `M_isr` itself (AROS calls servers as C functions with is_Data first).
-PowerPC (AmigaOS 4, MorphOS) and sdl give `ES0099` with a message (OS4 servers take other arguments and the QEMU sm501 has no vertical
-blank interrupt to test with). C# `volatile` on a static field is now `volatile` in C.
+sdl gives `ES0099` with a message. PowerPC (issue #200, see its section): on MorphOS the address is a 68k-callable gate, on
+AmigaOS 4 a native server (until #200 PowerPC gave `ES0099` too). C# `volatile` on a static field is now `volatile` in C.
 
 **`Interrupts` (platform).** `Interrupts.AddVBlank(&M, data)` puts up to 4 servers on exec's INTB_VERTB chain (AddIntServer, nodes of
 `struct Interrupt` in one MEMF_PUBLIC|MEMF_CLEAR block, NT_INTERRUPT, priority 0, name "E# VBlank"); `RemoveVBlank(id)` takes one off;
@@ -1796,10 +1840,11 @@ Verified:
   the second server removed by `[AtExit]`. The disassembly shows the `swap` and the entry (`move.l a1,-(sp)`, `jsr`, `tst.l d0`, `rts`).
 - Hosted AROS x86-64 (nightly 20261106): the same 14 ok (25 and 25), no traps.
 - AmigaOS 4.1 in the QEMU VM (`run --target os4`): the 6 inline asm checks pass with the PowerPC code (`rotlwi`, `add`/`stw` seen in the
-  disassembly); the interrupt part is compiled out there (`#if !SDL && !PPC`).
-- sdl (`run --target sdl --headless`): the 6 checks pass with the C# bodies. MorphOS: builds, not run.
+  disassembly); the interrupt part was compiled out there (`#if !SDL && !PPC`) until issue #200: now 14 ok on AmigaOS 4 and MorphOS in
+  their VMs (see the issue #200 section).
+- sdl (`run --target sdl --headless`): the 6 checks pass with the C# bodies.
 
-Not verified: real hardware, MorphOS runs, `[Interrupt]` with other chains than INTB_VERTB (only `&M` and exec's AddIntServer are
+Not verified: real hardware, `[Interrupt]` with other chains than INTB_VERTB (only `&M` and exec's AddIntServer are
 needed for them, but nothing was run), the server's stack use on a busy system, and the old-Kickstart rule that a VERTB server must
 leave a0 = $dff000 (not needed from Kickstart 3.1; not done).
 
@@ -2746,7 +2791,7 @@ with the AGENTS.md input: 15 ok, `guess higher: right`. Hosted AROS (nightly 202
 
 ## Known limits of the emitter
 
-Reported as `ES0099` rather than miscompiled: the closure forms listed under "Heap closures and events" (a stored lambda that captures a `for`/`foreach`/pattern/`out` variable, a borrowed delegate parameter, or a variable from outside a borrowed lambda; events with accessors, assigned with `=`, returning a value or in a struct), delegates in struct fields, `is`/`as` to an interface or struct type, ref returns from properties, indexers, delegates and virtual or interface members, `foreach` over anything but arrays, spans and struct/class GetEnumerator types (interface enumerators, `Dispose`, ref `Current`), the pattern forms listed under "Positional and list patterns" (extension `Deconstruct`, `ITuple`, a slice capture that would copy), records, `==` on tuples, `??` on nullable value types; `[InlineAsm]` and `[Interrupt]` (done, see their section) still give it for: operands that are not 32-bit-or-smaller integers or pointers, instance methods, `[Interrupt]` on PowerPC and sdl, and `&Method` of anything but an `[Interrupt]` or `[HookEntry]` method; `[HookEntry]` on sdl or with another signature than three pointer-sized parameters.
+Reported as `ES0099` rather than miscompiled: the closure forms listed under "Heap closures and events" (a stored lambda that captures a `for`/`foreach`/pattern/`out` variable, a borrowed delegate parameter, or a variable from outside a borrowed lambda; events with accessors, assigned with `=`, returning a value or in a struct), delegates in struct fields, `is`/`as` to an interface or struct type, ref returns from properties, indexers, delegates and virtual or interface members, `foreach` over anything but arrays, spans and struct/class GetEnumerator types (interface enumerators, `Dispose`, ref `Current`), the pattern forms listed under "Positional and list patterns" (extension `Deconstruct`, `ITuple`, a slice capture that would copy), records, `==` on tuples, `??` on nullable value types; `[InlineAsm]` and `[Interrupt]` (done, see their section) still give it for: operands that are not 32-bit-or-smaller integers or pointers, instance methods, `[Interrupt]` on sdl, and `&Method` of anything but an `[Interrupt]` or `[HookEntry]` method; `[HookEntry]` on sdl or with another signature than three pointer-sized parameters.
 
 Two types whose C names meet after joining with `_` (namespace `A_B` class `C` and namespace `A` class `B_C`) are reported
 (ES0099); rename one.

@@ -106,8 +106,8 @@ public sealed class AtExitAttribute : Attribute
 /// parameter). Its address <c>&amp;M</c> (a <c>delegate*&lt;void*, void&gt;</c>, or the type of its own signature) is what
 /// <c>Interrupts.AddVBlank</c> and exec's AddIntServer take. On m68k the emitter adds an entry that follows exec's
 /// convention (is_Data in a1, the result in d0 with the Z flag set from it: a void method returns 0, so the next server
-/// in the chain runs); on AROS the method is called as a plain C function. PowerPC (AmigaOS 4, MorphOS) and sdl report
-/// ES0099. The body runs in interrupt context: keep it short, do not allocate, call no library that may wait, and make
+/// in the chain runs); on AROS the method is called as a plain C function; on MorphOS through a 68k-callable gate (is_Data
+/// from the emulated a1); on AmigaOS 4 as a native server (exception context, SysBase, is_Data). sdl reports ES0099. The body runs in interrupt context: keep it short, do not allocate, call no library that may wait, and make
 /// fields it shares with the main program <c>volatile</c>.
 /// </summary>
 [AttributeUsage(AttributeTargets.Method)]

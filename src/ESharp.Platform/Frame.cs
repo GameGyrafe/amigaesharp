@@ -163,6 +163,9 @@ public static unsafe class Frame
     /// <summary>Pads a frame that came back too soon after the previous one with a timer.device wait, and remembers when it ended.</summary>
     private static void Pad(long now, long gap, long frame)
     {
+#if MORPHOS
+        if (_tofBroken && _haveLast) { PadToDeadline(now, frame); return; }
+#endif
         if (_haveLast && gap >= 0 && (_tofBroken ? gap < frame : gap < frame / 2))
         {
             long us = (frame - gap) * 1000000 / _efreq;
@@ -176,6 +179,41 @@ public static unsafe class Frame
         _last = now;
         _haveLast = true;
     }
+
+#if MORPHOS
+    // MorphOS in the QEMU VM (issue #203): a timer.device wait comes back about 0.2 ms late when the task gets the processor, but
+    // the task loses it about 19 times a second for up to 30 ms (also when it only spins on the E clock, at any task priority), so
+    // a frame padded from its own return ran at about 27 ms. A display without a vertical blank is therefore paced to a fixed
+    // grid of frame ends instead: each frame ends one frame after the previous end (not after the previous return), so a late
+    // frame is made up by a shorter next one. The wait is timer.device up to a margin before the end, then a spin on the E clock
+    // of at most SpinMicros to the end; a wait that came back late does not spin. A frame more than CatchUpFrames late (a
+    // stall: a disk access, a requester) starts the grid again from now rather than running a burst of frames without waits.
+    private const int MarginMicros = 1000;
+    private const int SpinMicros = 3000;
+    private const int CatchUpFrames = 4;
+
+    private static void PadToDeadline(long now, long frame)
+    {
+        long end = _last + frame;
+        if (now - end > frame * CatchUpFrames) { _last = now; return; }
+        long margin = (long)_efreq * MarginMicros / 1000000;
+        long rest = end - now;
+        if (rest > margin)
+        {
+            long us = (rest - margin) * 1000000 / _efreq;
+            *(ushort*)(_tio + Layout.TrCommand) = (ushort)Layout.TimerAddRequest;
+            *(uint*)(_tio + Layout.TrSecs) = (uint)(us / 1000000);
+            *(uint*)(_tio + Layout.TrMicro) = (uint)(us % 1000000);
+            Exec.DoIO(_tio);
+            now = EClock();
+            _paced++;
+        }
+        long spin = (long)_efreq * SpinMicros / 1000000;
+        if (end - now > 0 && end - now <= spin)
+            while (EClock() - end < 0) { }
+        _last = end;
+    }
+#endif
 
     /// <summary>
     /// Counts a frame that something else waited for (<see cref="Video.Flip"/> waiting for the display to take a screen buffer). As

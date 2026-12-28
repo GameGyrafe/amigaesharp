@@ -56,9 +56,10 @@ public class MorphOsSampleTests
     }
 
     [Fact]
-    public void The_timing_steps_check_is_skipped_off_real_time_only_on_morphos()
+    public void The_timing_steps_check_runs_on_morphos_as_everywhere_since_issue_203()
     {
-        Assert.Contains("skip ten frames owe about ten steps", Build("timing", "Timing.cs", "morphos"));
-        Assert.DoesNotContain("skip ten frames owe about ten steps", Build("timing", "Timing.cs", "m68k"));
+        // Frame.WaitVBlank paces the MorphOS VM's frames to a grid of frame ends (issue #203), so the check is no longer skipped there.
+        Assert.DoesNotContain("skip ten frames owe about ten steps", Build("timing", "Timing.cs", "morphos"));
+        Assert.Contains("ten frames owe about ten steps", Build("timing", "Timing.cs", "morphos"));
     }
 }

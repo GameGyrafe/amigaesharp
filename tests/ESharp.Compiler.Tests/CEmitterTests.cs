@@ -958,6 +958,7 @@ Check(list.Count == 0, ""destroy"");
     [InlineData("exec60", 60)]
     [InlineData("stuck", 50)]   // a WaitTOF that does not wait (AmigaOS 4 in QEMU): timer.device paces the frames (DoIO advances the shim's clock)
     [InlineData("stuckwork", 50)]   // the same with 0.7 frame of work between waits: the sticky broken-display flag keeps 50 frames at about a second
+    [InlineData("morphoslate", 50)]   // MorphOS in QEMU (#203): WaitTOF does not wait and every third timer wait comes back 25 ms late; the frame-end grid keeps a second
     public void Frame_timing_runs_natively_against_a_shimmed_timer_and_graphics(string mode, int fps)
     {
         bool pal = fps == 50;
@@ -979,7 +980,8 @@ int after = t.Update();
 Dos.PutStr(Frame.Count + "" "" + ms + "" "" + steps + "" "" + stall + "" "" + after + "" "" + Frame.PacedFrames + ""\n"");
 Clock.Close();";
         body = body.Replace("Dos.Delay(WORK); ", mode == "stuckwork" ? "Dos.Delay(1); " : "");   // in stuckwork Delay(1) is 0.7 frame of simulated work
-        var c = CompileOk(Program("", body), Targets.M68k.ToOptions());
+        bool late = mode == "morphoslate";
+        var c = CompileOk(Program("", body), (late ? Targets.MorphOs : Targets.M68k).ToOptions());
         // A shim of timer.device and graphics.library: an E clock at 709379 Hz that Delay and WaitTOF advance by a frame (1/50 or 1/60 s).
         string shim =
             "#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n" +
@@ -990,14 +992,17 @@ Clock.Close();";
             "static inline void CloseLibrary(void *l) { (void)l; }\n" +
             "static inline int OpenDevice(const char *n, uint32_t u, void *io, uint32_t f) { (void)n; (void)u; (void)io; (void)f; return 0; }\n" +
             "static inline void CloseDevice(void *io) { (void)io; }\n" +
-            "static inline uint32_t ReadEClock(void *dest) { uint32_t *p = (uint32_t *)dest; p[0] = (uint32_t)(es_shim_clock >> 32); p[1] = (uint32_t)es_shim_clock; return 709379; }\n" +
-            (mode.StartsWith("stuck") ? "static inline void WaitTOF(void) { }\n" : "static inline void WaitTOF(void) { es_shim_clock += es_shim_pal ? 709379 / 50 : 709379 / 60; }\n") +
+            "static int es_shim_waits;\n" +
+            // morphoslate: each E clock reading takes 7 ticks (about 10 us), so the spin to the frame end gets there
+            "static inline uint32_t ReadEClock(void *dest) { uint32_t *p = (uint32_t *)dest; " + (late ? "es_shim_clock += 7; " : "") + "p[0] = (uint32_t)(es_shim_clock >> 32); p[1] = (uint32_t)es_shim_clock; return 709379; }\n" +
+            (mode.StartsWith("stuck") || late ? "static inline void WaitTOF(void) { }\n" : "static inline void WaitTOF(void) { es_shim_clock += es_shim_pal ? 709379 / 50 : 709379 / 60; }\n") +
             "static inline void *CreateMsgPort(void) { static int port; return &port; }\n" +
             "static inline void DeleteMsgPort(void *p) { (void)p; }\n" +
             "static inline int DoIO(void *io) { const unsigned char *b = (const unsigned char *)io; uint32_t cmd = *(const uint16_t *)(b + 28), s = *(const uint32_t *)(b + 32), us = *(const uint32_t *)(b + 36);\n" +
-            "  if (cmd == 9) { es_shim_clock += ((uint64_t)s * 1000000 + us) * 709379 / 1000000; }\n  return 0;\n}\n" +
+            "  if (cmd == 9) { es_shim_clock += ((uint64_t)s * 1000000 + us) * 709379 / 1000000; " +
+            (late ? "es_shim_clock += 709379 / 5000; if (++es_shim_waits % 3 == 0) es_shim_clock += 709379 / 40; " : "(void)es_shim_waits; ") + "}\n  return 0;\n}\n" +
             "static inline void Delay(int32_t t) { es_shim_clock += " + (mode == "stuckwork" ? "(uint64_t)t * 709379 * 7 / 500" : "(uint64_t)t * 709379 / 50") + "; }\n" +
-            "struct Device *TimerBase;\n";
+            (late ? "struct Library *TimerBase;\n" : "struct Device *TimerBase;\n");
         var headers = new System.Collections.Generic.Dictionary<string, string>
         {
             ["proto/timer.h"] = shim,
@@ -1009,11 +1014,13 @@ Clock.Close();";
         Assert.Equal($"{fps} {1000000 / fps}", lines[0]);
         var parts = lines[1].Split(' ');
         Assert.Equal($"{fps + 10}", parts[0]);                           // the counter has the second's frames and ten more
-        Assert.InRange(int.Parse(parts[1]), 990, 1010);                  // the shimmed 709379 Hz clock gives close to, not exactly, 1000 ms
+        // the shimmed 709379 Hz clock gives close to, not exactly, 1000 ms; with late wake-ups the last frame may end up to 25 ms late
+        Assert.InRange(int.Parse(parts[1]), 990, late ? 1030 : 1010);
         Assert.InRange(int.Parse(parts[2]), 8, 10);                      // ten frames owe about ten 1/50 s steps
         Assert.Equal("5", parts[3]);                                     // a one second stall is capped
         Assert.Equal("0", parts[4]);                                     // and the backlog is dropped
         if (mode == "stuckwork") Assert.InRange(int.Parse(parts[5]), fps + 5, fps + 10);   // all but the first few (before the flag sets) were padded
+        else if (late) Assert.InRange(int.Parse(parts[5]), fps / 2, fps + 10);   // most frames were paced; one after a late wake-up may need no wait
         else Assert.Equal(mode == "stuck" ? $"{fps + 10}" : "0", parts[5]);  // every wait after the first was paced by the timer, or none
     }
 
