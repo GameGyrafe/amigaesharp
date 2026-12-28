@@ -21,8 +21,10 @@ namespace ESharp.Compiler;
 /// An <c>[Interrupt]</c> method is emitted as usual plus <c>NAME_isr(void *data)</c>, a C function that calls it and returns an
 /// int32 (0 for a void method). Its address, <c>&amp;M</c> in E#, is <c>NAME_ISR</c>: on m68k an entry written in assembly
 /// at the end of the file that follows exec's server convention (is_Data in a1, result in d0 with the Z flag set from it),
-/// elsewhere (AROS, where servers are plain C functions with is_Data first, and the host gcc of the tests) <c>NAME_isr</c>.
-/// PowerPC and sdl report ES0099.
+/// on MorphOS a 68k-callable <c>struct EmulLibEntry</c> gate (TRAP_LIB) whose function reads is_Data from the emulated a1, on
+/// AmigaOS 4 <c>NAME_os4</c>, a native server (the node is NT_EXTINTERRUPT) called with the exception context, SysBase and
+/// is_Data, elsewhere (AROS, where servers are plain C functions with is_Data first, and the host gcc of the tests)
+/// <c>NAME_isr</c>. sdl reports ES0099.
 /// </para>
 /// </summary>
 internal sealed partial class CEmitter
@@ -151,11 +153,6 @@ internal sealed partial class CEmitter
 
     private void CheckInterrupt(IMethodSymbol m, SyntaxNode decl)
     {
-        if (IsDefined("PPC"))
-        {
-            Unsupported(decl, "[Interrupt] on PowerPC (AmigaOS 4, MorphOS): their interrupt servers use another calling convention, not done yet; keep the server under #if M68K || AROS");
-            return;
-        }
         if (IsDefined("SDL"))
         {
             Unsupported(decl, "[Interrupt] on the sdl target, which has no interrupt servers; keep it under #if AMIGA");
@@ -186,6 +183,10 @@ internal sealed partial class CEmitter
 
     private static string IsrEntry(IMethodSymbol m) => FuncName(m) + "_entry";
 
+    private static string IsrGate(IMethodSymbol m) => FuncName(m) + "_igate";
+
+    private static string IsrNative(IMethodSymbol m) => FuncName(m) + "_os4";
+
     /// <summary>Declarations of every [Interrupt] method's server function and the macro for its address (before any method uses it).</summary>
     private void EmitInterruptDeclarations(IEnumerable<IMethodSymbol> methods)
     {
@@ -197,6 +198,16 @@ internal sealed partial class CEmitter
             _out.Append("#if defined(__mc68000__)\n");
             Line($"extern void {IsrEntry(m)}(void);   /* exec interrupt server entry (end of file): is_Data in a1, result in d0 and the Z flag */");
             Line($"#define {IsrAddress(m)} ((void *){IsrEntry(m)})");
+            if (IsDefined("PPC"))
+            {
+                // Only in the PowerPC targets' C, so the m68k, AROS and sdl output stays as it was.
+                _out.Append("#elif defined(__MORPHOS__)\n");
+                Line($"extern const struct EmulLibEntry {IsrGate(m)};   /* 68k-callable gate (TRAP_LIB): is_Data from the emulated a1, result in d0 */");
+                Line($"#define {IsrAddress(m)} ((void *)&{IsrGate(m)})");
+                _out.Append("#elif defined(__amigaos4__)\n");
+                Line($"uint32_t {IsrNative(m)}(void *es_context, void *es_sysbase, void *es_data);   /* native server (NT_EXTINTERRUPT): context, SysBase, is_Data */");
+                Line($"#define {IsrAddress(m)} ((void *){IsrNative(m)})");
+            }
             _out.Append("#else\n");
             Line($"#define {IsrAddress(m)} ((void *){IsrName(m)})");
             _out.Append("#endif\n");
@@ -215,6 +226,22 @@ internal sealed partial class CEmitter
         Line(m.ReturnsVoid ? $"    {FuncName(m)}({arg});" : $"    return (int32_t){FuncName(m)}({arg});");
         if (m.ReturnsVoid) Line("    return 0;");
         Line("}");
+        if (IsDefined("PPC"))
+        {
+            // MorphOS calls a server through the 68k emulation (is_Data in a1, result in d0); AmigaOS 4 calls a native
+            // NT_EXTINTERRUPT server as a C function with the exception context, SysBase and is_Data.
+            _out.Append("#if defined(__MORPHOS__)\n");
+            Line($"static int32_t {IsrGate(m)}_fn(void) {{ return {IsrName(m)}((void *)REG_A1); }}");
+            Line($"const struct EmulLibEntry {IsrGate(m)} = {{ TRAP_LIB, 0, (void (*)(void)){IsrGate(m)}_fn }};");
+            _out.Append("#elif defined(__amigaos4__)\n");
+            Line($"uint32_t {IsrNative(m)}(void *es_context, void *es_sysbase, void *es_data)");
+            Line("{");
+            Line("    (void)es_context;");
+            Line("    (void)es_sysbase;");
+            Line($"    return (uint32_t){IsrName(m)}(es_data);");
+            Line("}");
+            _out.Append("#endif\n");
+        }
         Line("");
     }
 
@@ -362,6 +389,6 @@ internal sealed partial class CEmitter
         Line("#endif");
     }
 
-    /// <summary>MorphOS needs the emulation interface for the hook gates; the other targets nothing extra.</summary>
-    private bool UsesHookEntries => _hookEntries.Count > 0;
+    /// <summary>MorphOS needs the emulation interface for the hook gates and the interrupt gates; the other targets nothing extra.</summary>
+    private bool UsesHookEntries => _hookEntries.Count > 0 || _interrupts.Count > 0 && IsDefined("PPC");
 }

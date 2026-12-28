@@ -172,8 +172,112 @@ int main(void)
         Assert.Equal("0 0 12 6 6 0\naddresses\n", output);
     }
 
+    private static readonly CompileOptions MorphOs = Defines("AMIGA", "PPC", "MORPHOS");
+
+    [Fact]
+    public void Interrupt_on_PowerPC_gets_a_MorphOS_gate_and_an_AmigaOS_4_native_server()
+    {
+        foreach (var options in new[] { Ppc, MorphOs })
+        {
+            var c = CompileOk(InterruptProgram(), options);
+            Assert.Contains("#elif defined(__MORPHOS__)\nextern const struct EmulLibEntry Es_P_Tick_igate;", c);
+            Assert.Contains("#define Es_P_Tick_ISR ((void *)&Es_P_Tick_igate)", c);
+            Assert.Contains("static int32_t Es_P_Tick_igate_fn(void) { return Es_P_Tick_isr((void *)REG_A1); }", c);
+            Assert.Contains("const struct EmulLibEntry Es_P_Tick_igate = { TRAP_LIB, 0, (void (*)(void))Es_P_Tick_igate_fn };", c);
+            Assert.Contains("#define Es_P_Tick_ISR ((void *)Es_P_Tick_os4)", c);
+            Assert.Contains("uint32_t Es_P_Tick_os4(void *es_context, void *es_sysbase, void *es_data)", c);
+            Assert.Contains("#include <emul/emulregs.h>", c);
+        }
+        // The other targets' C has none of it.
+        foreach (var options in new[] { M68k, Defines("AMIGA", "X86_64", "AROS") })
+        {
+            var c = CompileOk(InterruptProgram(), options);
+            Assert.DoesNotContain("__MORPHOS__", c);
+            Assert.DoesNotContain("_igate", c);
+            Assert.DoesNotContain("_os4", c);
+        }
+    }
+
+    /// <summary>The PowerPC servers called as exec calls them: is_Data from the emulated a1 (MorphOS), as the third argument (AmigaOS 4).</summary>
     [Theory]
-    [InlineData("[Interrupt] static void F(void* d) { }", "AMIGA,PPC,AMIGAOS4", "PowerPC")]
+    [InlineData("MORPHOS")]
+    [InlineData("AMIGAOS4")]
+    public void PowerPC_interrupt_servers_pass_is_Data_and_return_zero_for_void(string os)
+    {
+        if (!HasGcc) return;
+        var c = CompileOk(InterruptProgram(), Defines("AMIGA", "PPC", os));
+        c = c.Replace("int main(void)", "static int es_main(void)");
+        string call = os == "MORPHOS"
+            ? @"static int32_t serve(const void *server, void *data)
+{
+    const struct EmulLibEntry *e = (const struct EmulLibEntry *)server;
+    if (e->Trap != TRAP_LIB) return -1;
+    REG_A1 = (uintptr_t)data;
+    return ((int32_t (*)(void))e->Func)();
+}
+"
+            : @"static int32_t serve(void *server, void *data)
+{
+    int ctx = 0, sys = 0;
+    return (int32_t)((uint32_t (*)(void *, void *, void *))server)(&ctx, &sys, data);
+}
+";
+        c += "\n#include <stdio.h>\n" + call + @"
+int main(void)
+{
+    static int32_t box = 5;
+    int32_t r1 = serve(Es_P_Tick_ISR, NULL), r2 = serve(Es_P_Tick_ISR, NULL);
+    int32_t r3 = serve(Es_P_Bump_ISR, &box);
+    int32_t r4 = serve(Es_P_Plain_ISR, &box);
+    printf(""%d %d %d %d %d %d\n"", (int)r1, (int)r2, (int)Es_P_Ticks, (int)r3, (int)box, (int)r4);
+    return es_main();
+}
+";
+        // A stand-in for MorphOS's emulation header: the EmulLibEntry and the emulated a1 (a plain variable here).
+        var headers = new System.Collections.Generic.Dictionary<string, string>
+        {
+            ["emul/emulregs.h"] = "#pragma once\n#include <stdint.h>\nstruct EmulLibEntry { uint16_t Trap; uint16_t Extension; void (*Func)(void); };\n" +
+                                  "#define TRAP_LIB 0xff00\nstatic uintptr_t es_fake_a1;\n#define REG_A1 es_fake_a1\n",
+            ["dos/obsolete.h"] = "#pragma once\n",
+        };
+        var (code, output) = RunWithHostGccFlags(c, os == "MORPHOS" ? "-D__MORPHOS__" : "-D__amigaos4__", headers);
+        Assert.True(code == 0, output);
+        Assert.Equal("0 0 12 6 6 0\naddresses\n", output);
+    }
+
+    [AddrTests.DockerImageFact("esharp-amiga-toolchain")]
+    public void The_AmigaOS_4_interrupt_server_compiles_in_the_toolchain_image() =>
+        PowerPC_interrupt_servers_compile_in_the_toolchain_image("os4", "ppc-amigaos-gcc", "ppc-amigaos-nm", "Es_P_Tick_os4");
+
+    [AddrTests.DockerImageFact("esharp-amiga-toolchain")]
+    public void The_MorphOS_interrupt_gate_compiles_in_the_toolchain_image() =>
+        PowerPC_interrupt_servers_compile_in_the_toolchain_image("morphos", "ppc-morphos-gcc", "ppc-morphos-nm", "Es_P_Tick_igate");
+
+    private static void PowerPC_interrupt_servers_compile_in_the_toolchain_image(string target, string gcc, string nm, string symbol)
+    {
+        var info = Targets.Find(target)!;
+        var r = EsCompiler.Compile(new[] { new SourceFile("P.cs", InterruptProgram()) }, info.ToOptions());
+        Assert.True(r.Success, string.Join("\n", r.Diagnostics));
+        var dir = Path.Combine(Path.GetTempPath(), "esharp-isr-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "p.c"), r.C!);
+            var psi = new System.Diagnostics.ProcessStartInfo("docker") { RedirectStandardOutput = true, RedirectStandardError = true };
+            foreach (var a in new[] { "run", "--rm", "-v", $"{dir}:/w", "-w", "/w", "esharp-amiga-toolchain", "sh", "-c",
+                         $"{gcc} {info.CFlags} -Werror=implicit-function-declaration -c p.c -o p.o && {nm} p.o" })
+                psi.ArgumentList.Add(a);
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            var output = p.StandardOutput.ReadToEnd();
+            var error = p.StandardError.ReadToEnd();
+            p.WaitForExit();
+            Assert.True(p.ExitCode == 0, error);
+            Assert.Matches($@"(?m) [TRD] {symbol}$", output);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Theory]
     [InlineData("[Interrupt] static void F(void* d) { }", "SDL", "sdl")]
     [InlineData("[Interrupt] static void F(int d) { }", "AMIGA,M68K", "one pointer")]
     [InlineData("[Interrupt] static long F() { return 0; }", "AMIGA,M68K", "void")]

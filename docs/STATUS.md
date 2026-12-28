@@ -10,6 +10,39 @@ The minimum system is now an **Amiga 1200: 68020, AGA, 2 MB chip RAM, Kickstart 
 - **Kept on purpose:** `HasAga()` and `HasRtg()` with their fallbacks. A classic A1200 always has AGA, but PowerPC, RTG-only and AROS targets may not, so the checks stay as the portable way to ask. **Not yet done:** using 68020 instructions deliberately and AROS (a new target, untested).
 - Verified after the change: all 17 samples built with `-m68020` and run on Kickstart 3.1 (A1200) in FS-UAE: 300 `ok` lines, no `FAIL` (the script shows only the last 25 lines of each sample, so long ones are truncated), 136 unit tests pass. Not verified: PowerPC, real hardware, a 68000/Kickstart 2.04 run (no longer supported).
 
+## PowerPC: `[Interrupt]` vertical blank servers on AmigaOS 4 and MorphOS (issue #200)
+
+`[Interrupt]` methods and `Interrupts.AddVBlank` / `RemoveVBlank` were `ES0099` (and `AddVBlank` returned -1) on the PowerPC targets.
+They now work there; sdl keeps its `ES0099`.
+- **MorphOS:** exec calls a server through the 68k emulation, as on the classic Amiga (is_Data in a1, the result in d0). `&M` is a
+  `const struct EmulLibEntry` gate with TRAP_LIB, the same kind `[HookEntry]` uses there; its function reads is_Data from `REG_A1` and
+  returns what `M_isr` returns (0 for a void method, so the chain goes on). The node stays NT_INTERRUPT.
+- **AmigaOS 4:** the server is native PowerPC. `Interrupts.AddVBlank` writes the node type NT_EXTINTERRUPT (20, a native server) instead of
+  NT_INTERRUPT, and `&M` is `M_os4(context, SysBase, is_Data)`, a C function that returns `M_isr(is_Data)`. The argument order (exception
+  context, SysBase, is_Data) is the one the VM run below confirms (the second server counts through its is_Data); the `struct Interrupt`
+  layout is the m68k one on both PowerPC systems (`#pragma pack(2)` in their headers), so `Layout`'s m68k offsets apply.
+- The extra declarations and functions are written only into the os4 and morphos C (`CEmitter.Asm.cs`, under `IsDefined("PPC")`, with
+  `#elif defined(__MORPHOS__)` / `#elif defined(__amigaos4__)` branches), so the m68k, AROS and sdl C is unchanged. `samples/interrupts`
+  now runs its interrupt part on every Amiga target (`#if !SDL`).
+
+Verified:
+- MorphOS 3.21 in the QEMU pegasos2 VM: `esharp test samples/interrupts --target morphos --docker esharp-amiga-toolchain`: host 14 ok,
+  MorphOS 14 ok, rc 0, "Host and MorphOS agree on every check"; both servers counted 25 in 25 frames, the removed server stopped, the
+  other kept running, and the program ended cleanly with the second server taken off by `[AtExit]`.
+- AmigaOS 4.1 in the QEMU pegasos2 VM: `esharp test samples/interrupts --target os4 --docker esharp-amiga-toolchain`: host 14 ok, OS4 14 ok,
+  rc 0, "Host and OS4 agree on every check"; 25 and 25 in 25 frames, as on MorphOS.
+- A1200, Kickstart 3.1 (40.069) in FS-UAE: `esharp test samples/interrupts --target m68k` still 14 ok on both sides.
+- Generated C (`build --emit-only`) of interrupts, hello, cards, boopsi, language, closures, gui and mui for m68k, aros and sdl is byte for
+  byte the same as before, except the sdl C of `samples/interrupts`, whose note line now says "no [Interrupt] servers on sdl". The os4 and
+  morphos C of those samples other than interrupts is unchanged too.
+- Unit tests (`CEmitterAsmTests`): the PowerPC text (the MorphOS gate, the AmigaOS 4 native server, none of it in the m68k or AROS C); both
+  PowerPC server forms called with host gcc as the system calls them (a stand-in emulation header for MorphOS's a1), is_Data passed and 0
+  returned for a void method; the os4 and morphos C compiled in the esharp-amiga-toolchain image with the target's flags (the server
+  symbol defined). `dotnet test`: 1076 passed, 4 skipped, 0 failed.
+
+Not verified: real PowerPC hardware (AmigaOS 4 or MorphOS), other interrupt chains than INTB_VERTB, the server's stack use on a busy
+system, and how many frames a vertical blank is on real hardware (in both VMs the chain ran once per frame of `Frame.Wait`).
+
 ## MorphOS: Fonts text shows in the VM (issue #197)
 
 `Fonts.Draw` (graphics `Text` with a ROM or disk font, `samples/fonts`) drew nothing on a `Video` screen in the MorphOS 3.21 VM. A probe
@@ -106,7 +139,7 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
 | controls | 12 ok | 12 ok, rc 0 | agree after a MorphOS note (below; before: 1 FAIL) |
 | crash | 1 ok | 1 ok, rc 0 | agree; `run --trace --serial f --args CRASH`: see below |
 | hwinfo | 0 ok | 0 ok, rc 0 | prints its report (exec 51.67, graphics 51.14, intuition 60.50, dos 51.75, AGA yes, 1003110376 free fast bytes); no ok lines, so TEST FAILED on both sides, as for hello |
-| interrupts | 14 ok | 6 ok, rc 0 | the 6 `[InlineAsm]` checks agree; the 8 `[Interrupt]` checks are missing (not supported on PowerPC), issue #200 |
+| interrupts | 14 ok | 14 ok, rc 0 | agree since issue #200 (the `[Interrupt]` servers through a 68k gate; 25 and 25 in 25 frames); before: 6 ok, the 8 `[Interrupt]` checks missing |
 | keys | 8 ok | 8 ok, rc 0 | agree; `run --input "click 960,540;...;key ..."` showed the keys reaching the program |
 | mainargs | 0 ok, rc 5 | 0 ok, rc 5 | agree with `--args 'ONE "two words" RC=5'`: 3 arguments, the quoted one kept together, return code 5 on both |
 | mui | 32 ok | 32 ok, rc 0 | agree: MorphOS's own MUI (muimaster.library 22.4) runs the wrappers |
@@ -165,7 +198,7 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
 - **Not run or not verified:** the interactive parts of `mui`, `muiclass` and `boopsi` (`--args WAIT`: with the text not drawn (#197) the
   buttons could not be found, one blind click on the close gadget did nothing); the asl file requester of `samples/asl`; a Workbench start by
   double-click (wbstart); precompiled package binaries on MorphOS; `fonts` and `textspeed` (issue #197); real hardware. The `[Interrupt]`
-  servers (#200) are open; `Requester.Show` on the Workbench screen (#201) works (the requester row of the table above) and the audio.device writes (#199) are fixed (above).
+  servers (#200) run (the interrupts row of the table above); `Requester.Show` on the Workbench screen (#201) works (the requester row of the table above) and the audio.device writes (#199) are fixed (above).
 
 ## MorphOS shared libraries: `.library` from E# for `--target morphos` (issue #182, step 4)
 
@@ -1768,8 +1801,8 @@ generic methods, ref parameters, 64-bit, float, bool, struct or class operands, 
 methods; any other `&Method` is `ES0099`) is the server address: on m68k a small assembly entry at the end of the file that pushes
 is_Data from a1, calls `M_isr` and does `tst.l d0` so the Z flag matches d0 (a void server returns 0 and the chain goes on); the C
 function keeps d2-d7/a2-a6 as exec wants. On AROS the address is `M_isr` itself (AROS calls servers as C functions with is_Data first).
-PowerPC (AmigaOS 4, MorphOS) and sdl give `ES0099` with a message (OS4 servers take other arguments and the QEMU sm501 has no vertical
-blank interrupt to test with). C# `volatile` on a static field is now `volatile` in C.
+sdl gives `ES0099` with a message. PowerPC (issue #200, see its section): on MorphOS the address is a 68k-callable gate, on
+AmigaOS 4 a native server (until #200 PowerPC gave `ES0099` too). C# `volatile` on a static field is now `volatile` in C.
 
 **`Interrupts` (platform).** `Interrupts.AddVBlank(&M, data)` puts up to 4 servers on exec's INTB_VERTB chain (AddIntServer, nodes of
 `struct Interrupt` in one MEMF_PUBLIC|MEMF_CLEAR block, NT_INTERRUPT, priority 0, name "E# VBlank"); `RemoveVBlank(id)` takes one off;
@@ -1786,10 +1819,11 @@ Verified:
   the second server removed by `[AtExit]`. The disassembly shows the `swap` and the entry (`move.l a1,-(sp)`, `jsr`, `tst.l d0`, `rts`).
 - Hosted AROS x86-64 (nightly 20261106): the same 14 ok (25 and 25), no traps.
 - AmigaOS 4.1 in the QEMU VM (`run --target os4`): the 6 inline asm checks pass with the PowerPC code (`rotlwi`, `add`/`stw` seen in the
-  disassembly); the interrupt part is compiled out there (`#if !SDL && !PPC`).
-- sdl (`run --target sdl --headless`): the 6 checks pass with the C# bodies. MorphOS: builds, not run.
+  disassembly); the interrupt part was compiled out there (`#if !SDL && !PPC`) until issue #200: now 14 ok on AmigaOS 4 and MorphOS in
+  their VMs (see the issue #200 section).
+- sdl (`run --target sdl --headless`): the 6 checks pass with the C# bodies.
 
-Not verified: real hardware, MorphOS runs, `[Interrupt]` with other chains than INTB_VERTB (only `&M` and exec's AddIntServer are
+Not verified: real hardware, `[Interrupt]` with other chains than INTB_VERTB (only `&M` and exec's AddIntServer are
 needed for them, but nothing was run), the server's stack use on a busy system, and the old-Kickstart rule that a VERTB server must
 leave a0 = $dff000 (not needed from Kickstart 3.1; not done).
 
@@ -2736,7 +2770,7 @@ with the AGENTS.md input: 15 ok, `guess higher: right`. Hosted AROS (nightly 202
 
 ## Known limits of the emitter
 
-Reported as `ES0099` rather than miscompiled: the closure forms listed under "Heap closures and events" (a stored lambda that captures a `for`/`foreach`/pattern/`out` variable, a borrowed delegate parameter, or a variable from outside a borrowed lambda; events with accessors, assigned with `=`, returning a value or in a struct), delegates in struct fields, `is`/`as` to an interface or struct type, ref returns from properties, indexers, delegates and virtual or interface members, `foreach` over anything but arrays, spans and struct/class GetEnumerator types (interface enumerators, `Dispose`, ref `Current`), the pattern forms listed under "Positional and list patterns" (extension `Deconstruct`, `ITuple`, a slice capture that would copy), records, `==` on tuples, `??` on nullable value types; `[InlineAsm]` and `[Interrupt]` (done, see their section) still give it for: operands that are not 32-bit-or-smaller integers or pointers, instance methods, `[Interrupt]` on PowerPC and sdl, and `&Method` of anything but an `[Interrupt]` or `[HookEntry]` method; `[HookEntry]` on sdl or with another signature than three pointer-sized parameters.
+Reported as `ES0099` rather than miscompiled: the closure forms listed under "Heap closures and events" (a stored lambda that captures a `for`/`foreach`/pattern/`out` variable, a borrowed delegate parameter, or a variable from outside a borrowed lambda; events with accessors, assigned with `=`, returning a value or in a struct), delegates in struct fields, `is`/`as` to an interface or struct type, ref returns from properties, indexers, delegates and virtual or interface members, `foreach` over anything but arrays, spans and struct/class GetEnumerator types (interface enumerators, `Dispose`, ref `Current`), the pattern forms listed under "Positional and list patterns" (extension `Deconstruct`, `ITuple`, a slice capture that would copy), records, `==` on tuples, `??` on nullable value types; `[InlineAsm]` and `[Interrupt]` (done, see their section) still give it for: operands that are not 32-bit-or-smaller integers or pointers, instance methods, `[Interrupt]` on sdl, and `&Method` of anything but an `[Interrupt]` or `[HookEntry]` method; `[HookEntry]` on sdl or with another signature than three pointer-sized parameters.
 
 Two types whose C names meet after joining with `_` (namespace `A_B` class `C` and namespace `A` class `B_C`) are reported
 (ES0099); rename one.

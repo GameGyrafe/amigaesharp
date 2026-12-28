@@ -595,7 +595,7 @@ saved before a later hole can format over it. So `$"{Fmt(7)}-{Fmt9()}"` and `Fmt
 the holes format. A string with a few formatting holes, or holes that run code that never formats, keeps its direct form.
 
 **Attributes:** `[EntryPoint]`, `[AmigaLib("dos", offset)]` (a library vector), `[ChipRam]`, `[Interrupt]` (an exec interrupt
-server; `&M` is its address for `Interrupts.AddVBlank`; m68k and AROS, `ES0099` on PowerPC and sdl), `[InlineAsm("68020 code",
+server; `&M` is its address for `Interrupts.AddVBlank`; m68k, AROS, AmigaOS 4 and MorphOS, `ES0099` on sdl), `[InlineAsm("68020 code",
 Ppc = "...")]` (GCC inline asm with named register operands; the C# body is the fallback on other targets), `[HookEntry]`
 (a BOOPSI hook entry per target), `[RequiresLib("lib", version)]`, `[Native]`, `[Extensible]`.
 

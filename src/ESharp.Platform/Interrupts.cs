@@ -9,7 +9,7 @@ namespace ESharp.Platform;
 /// whatever is still on when the program's Main returns is taken off then ([AtExit]). The runtime's own fatal errors (bounds, out of memory) run the [AtExit] methods before exit(20); a program that ends another way
 /// (exit, a crash) leaves its server on the chain, pointing at freed code, so return from Main. The server runs in
 /// interrupt context: keep it short, allocate nothing, call no library that may wait, and mark the fields it shares with
-/// the main program <c>volatile</c>. On m68k and AROS; on PowerPC [Interrupt] is not supported yet (ES0099), and on the
+/// the main program <c>volatile</c>. On m68k, AROS, AmigaOS 4 (a native server) and MorphOS (through a 68k gate); on the
 /// dotnet host each <see cref="Frame.WaitVBlank"/> runs the servers once, in order, as the fake vertical blank.
 /// <code>
 /// static volatile int _ticks;
@@ -29,18 +29,18 @@ public static unsafe class Interrupts
 
 #if AMIGA
     private const int NameSize = 16;
+#if AMIGAOS4
+    private const byte NtExtInterrupt = 20;  // AmigaOS 4 node type of a native interrupt server
+#endif
     private static byte* _block;       // MaxVBlank struct Interrupt nodes, then the name they share; public memory, cleared
 
     /// <summary>
     /// Adds <paramref name="handler"/> (the address of an [Interrupt] method) as a vertical blank server called with
-    /// <paramref name="data"/>. Returns its id for <see cref="RemoveVBlank"/>, or -1 when all <see cref="MaxVBlank"/> are in use,
-    /// memory is short, or the target cannot (PowerPC).
+    /// <paramref name="data"/>. Returns its id for <see cref="RemoveVBlank"/>, or -1 when all <see cref="MaxVBlank"/> are in use
+    /// or memory is short.
     /// </summary>
     public static int AddVBlank(delegate*<void*, void> handler, void* data)
     {
-#if PPC
-        return -1;
-#else
         if (handler == null) return -1;
         if (_block == null)
         {
@@ -54,7 +54,11 @@ public static unsafe class Interrupts
         {
             byte* node = _block + i * Layout.InterruptSize;
             if (*(void**)(node + Layout.IntCode) != null) continue;
+#if AMIGAOS4
+            node[Layout.IntType] = NtExtInterrupt;           // a native PowerPC server: exec calls it as C, not through the 68k emulation
+#else
             node[Layout.IntType] = (byte)Layout.NtInterrupt;
+#endif
             node[Layout.IntPri] = 0;
             *(byte**)(node + Layout.IntName) = _block + MaxVBlank * Layout.InterruptSize;
             *(void**)(node + Layout.IntData) = data;
@@ -64,7 +68,6 @@ public static unsafe class Interrupts
             return i;
         }
         return -1;
-#endif
     }
 
     /// <summary>Takes the server <paramref name="id"/> (from <see cref="AddVBlank"/>) off the chain; nothing if it is not on.</summary>
