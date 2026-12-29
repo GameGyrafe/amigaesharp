@@ -299,7 +299,7 @@ internal static class Addr
 
     // ---- ELF ----
 
-    internal sealed record ElfSection(int Index, string Name, int Type, long Flags, long Address, long Size, long Offset)
+    internal sealed record ElfSection(int Index, string Name, int Type, long Flags, long Address, long Size, long Offset, long Align = 1)
     {
         public bool Alloc => (Flags & 2) != 0;
         public bool Code => (Flags & 4) != 0;
@@ -333,13 +333,13 @@ internal static class Addr
         var machine = (int)U(18, 2);
         var shoff = (long)(is64 ? U(0x28, 8) : U(0x20, 4));
         int shentsize = (int)U(is64 ? 0x3A : 0x2E, 2), shnum = (int)U(is64 ? 0x3C : 0x30, 2), shstrndx = (int)U(is64 ? 0x3E : 0x32, 2);
-        var raw = new List<(uint Name, int Type, long Flags, long Addr, long Offset, long Size, int Link)>();
+        var raw = new List<(uint Name, int Type, long Flags, long Addr, long Offset, long Size, int Link, long Align)>();
         for (var i = 0; i < shnum; i++)
         {
             var b = shoff + (long)i * shentsize;
             raw.Add(is64
-                ? ((uint)U(b, 4), (int)U(b + 4, 4), (long)U(b + 8, 8), (long)U(b + 16, 8), (long)U(b + 24, 8), (long)U(b + 32, 8), (int)U(b + 40, 4))
-                : ((uint)U(b, 4), (int)U(b + 4, 4), (long)U(b + 8, 4), (long)U(b + 12, 4), (long)U(b + 16, 4), (long)U(b + 20, 4), (int)U(b + 24, 4)));
+                ? ((uint)U(b, 4), (int)U(b + 4, 4), (long)U(b + 8, 8), (long)U(b + 16, 8), (long)U(b + 24, 8), (long)U(b + 32, 8), (int)U(b + 40, 4), (long)U(b + 48, 8))
+                : ((uint)U(b, 4), (int)U(b + 4, 4), (long)U(b + 8, 4), (long)U(b + 12, 4), (long)U(b + 16, 4), (long)U(b + 20, 4), (int)U(b + 24, 4), (long)U(b + 32, 4)));
         }
         string Str(int section, long at)
         {
@@ -350,7 +350,7 @@ internal static class Addr
             while (e < d.Length && d[e] != 0) e++;
             return Encoding.Latin1.GetString(d, (int)p, (int)(e - p));
         }
-        var sections = raw.Select((s, i) => new ElfSection(i, Str(shstrndx, s.Name), s.Type, s.Flags, s.Addr, s.Size, s.Offset)).ToList();
+        var sections = raw.Select((s, i) => new ElfSection(i, Str(shstrndx, s.Name), s.Type, s.Flags, s.Addr, s.Size, s.Offset, s.Align)).ToList();
         var symbols = new List<ElfSymbol>();
         foreach (var s in raw)
         {
@@ -372,6 +372,41 @@ internal static class Addr
         return new ElfImage(is64, type, machine, sections, symbols);
     }
 
+    /// <summary>One piece of a MorphOS hunk: the section and where in the hunk it starts.</summary>
+    internal sealed record MorphOsPiece(int Hunk, ElfSection Section, long Start);
+
+    /// <summary>
+    /// How MorphOS numbers the hunks of a (relocatable ELF) program in its exception report and in sysdebug.library's
+    /// SysDebugFindSeg, as found in the MorphOS 3.21 VM by asking SysDebugFindSeg about a symbol of every loaded section of
+    /// samples/crash: the loaded sections in section-table order, counted from 1 (so .text is hunk 1), except that .sbss
+    /// goes into the hunk of the .sdata before it, after its bytes (the small-data area is one block). Sections of size 0 are
+    /// left out (none was seen, so that part is a guess).
+    /// </summary>
+    internal static List<MorphOsPiece> MorphOsHunks(ElfImage elf)
+    {
+        var list = new List<MorphOsPiece>();
+        var hunk = 0;
+        foreach (var s in elf.Sections.Where(s => s.Alloc && s.Size > 0))
+        {
+            if (s.Name == ".sbss" && list.Count > 0 && list[^1].Section.Name == ".sdata")
+            {
+                var prev = list[^1];
+                var align = Math.Max(1, s.Align);
+                list.Add(new MorphOsPiece(prev.Hunk, s, (prev.Start + prev.Section.Size + align - 1) / align * align));
+                continue;
+            }
+            list.Add(new MorphOsPiece(++hunk, s, 0));
+        }
+        return list;
+    }
+
+    /// <summary>The section and section offset of a MorphOS hunk and offset, or null when the hunk has no such offset.</summary>
+    internal static (ElfSection Section, long Offset)? MorphOsLocate(List<MorphOsPiece> hunks, int hunk, long offset)
+    {
+        var piece = hunks.Where(p => p.Hunk == hunk && p.Start <= offset).OrderByDescending(p => p.Start).FirstOrDefault();
+        return piece == null ? null : (piece.Section, offset - piece.Start);
+    }
+
     // ---- what the user typed ----
 
     /// <summary>
@@ -382,6 +417,7 @@ internal static class Addr
 
     private static readonly Regex SymbolPlus = new(@"([A-Za-z_][\w.$]*)\s*(?:\(\))?\s*\+\s*(?:0x|\$)?([0-9a-fA-F]+)\b", RegexOptions.Compiled);
     private static readonly Regex AnyFunction = new(@"^\s*Function\s+([A-Za-z_][\w.$]*)\s*(?:\([^)]*\))?\s*Offset\s+(?:0x)?([0-9a-fA-F]+)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex MorphOsHunk = new(@"\[\s*Hunk\s+(\d+)\s+Offset\s+(?:0x)?([0-9a-fA-F]+)\b[^\]]*\]", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly HashSet<string> Filler = new(StringComparer.OrdinalIgnoreCase) { "hunk", "offset", "section", "segment", "@", "at" };
 
     internal static bool TryParseWhere(string[] words, out Where where)
@@ -389,6 +425,12 @@ internal static class Addr
         where = new Where(null, null, null, 0, false);
         var text = string.Join(" ", words);
         text = Regex.Replace(text, @"^\s*Module\s+\S+\s+", "", RegexOptions.IgnoreCase);   // AROS: "Module crashx Segment 1 .text (0x...) Offset 0x698"
+        var morphos = MorphOsHunk.Match(text);   // MorphOS: "SRR0[0x1540c188] -> ESTEST:crash [Hunk 1 Offset 0x000018f8]"
+        if (morphos.Success)
+        {
+            where = new Where(int.Parse(morphos.Groups[1].Value, CultureInfo.InvariantCulture), null, null, long.Parse(morphos.Groups[2].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture), false);
+            return true;
+        }
         var function = AnyFunction.Match(text);   // AROS: "Function Es_P_Main (0x...) Offset 0x48"
         if (function.Success)
         {
@@ -464,7 +506,8 @@ internal static class Addr
     private const string Usage =
         "usage: esharp addr <exe | project dir> [<where>] [--target <t>] [--docker [image] | --toolchain <dir>]\n" +
         "  <where> is what the crash report gives: m68k '<hunk> <hex offset>' (0 e8); AROS '<segment> <offset>' or '.text <offset>';\n" +
-        "  AmigaOS 4 '<section> <offset>' or an address in the file; on any target 'Function+0x48'. With no <where> the hunks or sections are listed.";
+        "  AmigaOS 4 '<section> <offset>' or an address in the file; MorphOS '[Hunk <n> Offset <offset>]' or 'hunk <n> offset <offset>';\n" +
+        "  on any target 'Function+0x48'. With no <where> the hunks or sections are listed.";
 
     public static int Run(string[] args, TextWriter? output = null)
     {
@@ -518,7 +561,10 @@ internal static class Addr
                 target = Targets.All.FirstOrDefault(t => t.IsAmiga && t.Name == dirName);
                 if (target == null && IsHunkFile(bytes)) target = Targets.M68k;
                 if (target == null && IsElf(bytes))
-                    target = ReadElf(bytes).Machine switch { 62 => Targets.Aros, 3 => Targets.ArosI386, 20 => Targets.Os4, _ => null };
+                {
+                    var e = ReadElf(bytes);
+                    target = e.Machine switch { 62 => Targets.Aros, 3 => Targets.ArosI386, 20 => e.Relocatable ? Targets.MorphOs : Targets.Os4, _ => null };
+                }
                 if (target == null) return Fail($"cannot tell which target {exe} is for: pass --target");
             }
             if (docker != null && !string.IsNullOrWhiteSpace(toolchain)) return Fail("--docker and --toolchain both say where the binutils are: use one");
@@ -870,7 +916,13 @@ internal static class Addr
         if (where == null)
         {
             o.WriteLine($"{Path.GetFileName(exe)}: ELF {(elf.Relocatable ? "relocatable (loaded section by section)" : "executable")}, {loaded.Count} loaded sections");
-            foreach (var s in loaded) o.WriteLine($"  section {s.Index} {s.Name}: {s.Describe()}" + (elf.Relocatable ? "" : $", at 0x{s.Address:x}"));
+            var pieces = target == Targets.MorphOs ? MorphOsHunks(elf) : null;
+            foreach (var s in loaded)
+            {
+                var piece = pieces?.FirstOrDefault(p => p.Section.Index == s.Index);
+                var hunkText = piece == null ? "" : $", MorphOS hunk {piece.Hunk}" + (piece.Start != 0 ? $" from offset 0x{piece.Start:x}" : "");
+                o.WriteLine($"  section {s.Index} {s.Name}: {s.Describe()}" + (elf.Relocatable ? "" : $", at 0x{s.Address:x}") + hunkText);
+            }
             return 0;
         }
         ElfSection? section;
@@ -884,10 +936,19 @@ internal static class Addr
         }
         else if (where.Absolute)
         {
-            if (elf.Relocatable) return Fail("this exe is relocatable (AROS): give the segment or section and the offset the crash report prints");
+            if (elf.Relocatable) return Fail("this exe is relocatable (AROS, MorphOS): give the segment, hunk or section and the offset the crash report prints");
             section = loaded.FirstOrDefault(s => s.Address <= where.Offset && where.Offset < s.Address + s.Size);
             if (section == null) return Fail($"0x{where.Offset:x} is in no section of {Path.GetFileName(exe)}");
             offset = where.Offset - section.Address;
+        }
+        else if (target == Targets.MorphOs && where.Name == null && where.Number != null)
+        {
+            // MorphOS numbers hunks its own way (MorphOsHunks): "hunk 8" is the 8th loaded section, not section 8 of the table.
+            var found = MorphOsLocate(MorphOsHunks(elf), where.Number.Value, where.Offset);
+            if (found == null)
+                return Fail($"no MorphOS hunk {where.Number} in {Path.GetFileName(exe)} (hunks: {string.Join("; ", MorphOsHunks(elf).Select(p => $"{p.Hunk} {p.Section.Name}"))})");
+            (section, offset) = found.Value;
+            o.WriteLine($"hunk {where.Number} offset 0x{where.Offset:x} (MorphOS)");
         }
         else
         {

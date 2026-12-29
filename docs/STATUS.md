@@ -10,6 +10,34 @@ The minimum system is now an **Amiga 1200: 68020, AGA, 2 MB chip RAM, Kickstart 
 - **Kept on purpose:** `HasAga()` and `HasRtg()` with their fallbacks. A classic A1200 always has AGA, but PowerPC, RTG-only and AROS targets may not, so the checks stay as the portable way to ask. **Not yet done:** using 68020 instructions deliberately and AROS (a new target, untested).
 - Verified after the change: all 17 samples built with `-m68020` and run on Kickstart 3.1 (A1200) in FS-UAE: 300 `ok` lines, no `FAIL` (the script shows only the last 25 lines of each sample, so long ones are truncated), 136 unit tests pass. Not verified: PowerPC, real hardware, a 68000/Kickstart 2.04 run (no longer supported).
 
+## MorphOS: serial Trace, Trace.Where offsets and `esharp addr` (issue #213)
+
+All of this was run in the MorphOS 3.21 QEMU VM only (`esharp run --target morphos`); real MorphOS hardware: not verified.
+
+- **Trace.Line/Value/Write (verified):** they already went out through `RawPutChar` (the MorphOS runner work); docs/DEBUGGING.md
+  said otherwise and is fixed. `esharp run samples/trace --target morphos --trace --serial f` printed `trace sample done, sum 14` and
+  the nine trace lines (`trace start`, `square arg=1`, `sum=1`, ..., `negative: n=-42`, `trace end`) in the serial file, apart from
+  the program output (the runner keeps the program's `ES: ` lines and its return code marker out of what `--serial` writes).
+- **Trace.Where (verified):** on MorphOS it now prints `label: hunk N offset 0x…` from sysdebug.library's `SysDebugFindSeg`, the
+  numbers MorphOS's own exception report uses (`[Hunk 1 Offset 0x…]`). If the library does not open, the line gives the address.
+  The C is only in the C of a morphos build: the C of trace, crash, hello and cards for m68k, os4, aros and sdl (with and without
+  `--trace`) is byte for byte the same as before; for morphos only crash with `--trace` differs.
+- **MorphOS hunk numbers (found, verified for samples/crash):** a probe build that asked `SysDebugFindSeg` about a symbol of every
+  loaded section gave: the loaded sections in section-table order counted from 1 (`.text` 1, `.init` 2, `.ctdt` 4, `.rodata` 5,
+  `.ctors` 6, `.dtors` 7, `.data` 8, `.bss` 10), with `.sbss` in the hunk of `.sdata` (9), after its bytes. `esharp addr --target
+  morphos` uses that numbering for `hunk N offset X` and for the report's `[Hunk N Offset X]` (and lists each section's hunk).
+  Empty sections: not seen, left out (a guess).
+- **samples/crash (verified):** `esharp run samples/crash --target morphos --trace --serial f --args CRASH`: the trace has `main: hunk 1
+  offset 0x17f0`, `checksum: hunk 1 offset 0x11e0`, `divide: hunk 1 offset 0x18c4`, `poke: hunk 1 offset 0x18e8` (the `bl` of each
+  call in the disassembly); `esharp addr` maps them to Crash.cs 51, 27, 38 and 44. The zero divide does not trap. The write through
+  the null reference gives an exception report on the serial port (`Exception 3 <Illegal Data Access at 00000000 ...>`), whose
+  `SRR0[...] -> ESTEST:crash [Hunk 1 Offset 0x000018f8]` maps to Crash.cs:45 (`_box!.Value = value;`, Poke inlined into Main at 61),
+  the faulting `stw`. Then the program went on (`still running: nothing trapped`, return code 0), in all three runs; earlier notes
+  below said the program ended there, which these runs did not show. No requester on the screen (screenshot after SHOT: the plain screen).
+- **Tests:** `dotnet test` 1080 passed, 4 skipped, 0 failed; new: the MorphOS report lines parsed, the hunk numbering on the section table of the
+  crash build, the MorphOS Trace.Where C built with host gcc against a stand-in sysdebug.library, and (with the toolchain image) a
+  morphos build of samples/crash whose trace calls, faulting store, `.data` field and `.sbss` variable map through `esharp addr`.
+
 ## PowerPC: `[Interrupt]` vertical blank servers on AmigaOS 4 and MorphOS (issue #200)
 
 `[Interrupt]` methods and `Interrupts.AddVBlank` / `RemoveVBlank` were `ES0099` (and `AddVBlank` returned -1) on the PowerPC targets.
@@ -202,8 +230,8 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
 - **Crash on MorphOS (checked):** `run samples/crash --trace --serial f --args CRASH`: no trap was seen for the zero divide (the sample says PowerPC integer
   division by zero gives a result and has no fault; not checked further); the write through a null reference made MorphOS print an exception dump to the serial port
   ("Exception 3 ... Illegal Data Access at 00000000 ... Store is not allowed", the stack history with `ESTEST:crash [Hunk 1 Offset ...]`),
-  the shell's program ended, the run went on to the end of its time and the screen was the plain desktop. `esharp addr` for MorphOS was not tried
-  (Trace.Where prints "no code offset on this target yet").
+  the shell's program ended, the run went on to the end of its time and the screen was the plain desktop. (Since issue #213: Trace.Where
+  gives hunk and offset, `esharp addr` maps the report's lines, and the program was seen to go on after the store; see that section.)
 - **Tests:** `dotnet test` 1061 passed, 4 skipped, 0 failed (before the new tests); the new `MorphOsSampleTests` (sound channel per voice on morphos and aros but not m68k/os4, the chipcheck and timing skips only on morphos) 6 passed. For #199: `dotnet test` 1072 passed, 4 skipped, 0 failed (the runner test now also checks `-audiodev none,id=snd0` and
   `-M pegasos2,audiodev=snd0`; a new `MorphOsSampleTests` case checks that only the morphos C has the repeat buffer). The C of `sound` for
   m68k, os4, aros, aros-i386 and sdl is byte for byte the same as before the change.
@@ -1938,7 +1966,7 @@ Tried the debugger built into FS-UAE 3.2.35 (A1200, Kickstart 3.1, headless unde
 
 `Trace.Write/Line/Value` (src/ESharp.Platform/Trace.cs) write to the serial port through exec `RawIOInit`/`RawPutChar` (called by vector, LVO -504/-516: they are in no m68k NDK header; the C prelude has the stubs) and to standard error on the host. They are `[Conditional("TRACE")]`: the emitter drops such call statements, and what only they reach, unless the build has `--trace` or `--debug`. `esharp run --serial <file>` (headless) points FS-UAE's `serial_port` at a file and prints it after the run. `esharp addr <exe|dir> <hunk> <hex offset> --docker <image>` maps a hunk-0 offset to the C# file, line and C function using `<name>.o`, which every m68k build now also writes (the same C with `-g -c`, read with `m68k-amigaos-objdump --dwarf=decodedline`).
 Verified: 213 unit tests pass, including the trace sample on the host (stderr text), the C with and without `TRACE` (calls and `Trace` functions gone without it; the sample builds and runs with host gcc both ways), and `esharp addr` on a real m68k build in the docker image (addresses of `Square` and `Main` from the exe's symbols map to lines in those functions, and the first statement of Main to its line). Run in FS-UAE (A1200, Kickstart 3.1 40.069, `--serial`): the nine trace lines arrive in the file in order, and `samples/trace` without `--trace` writes nothing and its exe is 1 KB smaller. Run on hosted AROS (20261106 nightly, x86-64): the nine lines reach the bootstrap output (`aros-hosted.sh trace --log`). A deliberate zero divide on KS 3.1 gives the "Software Failure ... error #80000005" requester with no PC, so no address was taken from a real crash.
-Not verified: real hardware (serial cable, baud rate; the vectors are as I know them from the exec autodocs/fd layout, and they work in FS-UAE with the real 3.1 ROM and on AROS), a hunk offset from a real crash (needs SegTracker/Enforcer, not tried), `esharp addr` for optimised code on a statement boundary, MorphOS (the trace compiles to a no-op stub there; os4 now uses `DebugPrintF`, see "AmigaOS 4.1 VM runs"). The platform/runtime code has no `#line`, so an address in it is reported as runtime code without a source line. (AROS, os4 and any hunk layout: see the issue #126 section.)
+Not verified: real hardware (serial cable, baud rate; the vectors are as I know them from the exec autodocs/fd layout, and they work in FS-UAE with the real 3.1 ROM and on AROS), a hunk offset from a real crash (needs SegTracker/Enforcer, not tried), `esharp addr` for optimised code on a statement boundary, MorphOS real hardware (in the VM the trace uses `RawPutChar` and Trace.Where gives hunk and offset, see the issue #213 section; os4 now uses `DebugPrintF`, see "AmigaOS 4.1 VM runs"). The platform/runtime code has no `#line`, so an address in it is reported as runtime code without a source line. (AROS, os4 and any hunk layout: see the issue #126 section.)
 
 ## GadTools windows (samples/gui, issue #19, first milestone)
 
