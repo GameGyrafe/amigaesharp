@@ -1018,6 +1018,49 @@ public static unsafe class P
             "bye 4 201", "count 1", "b closed 0", "b add 13", "c add 10", "c made 49", "bye 3 0", "bye 13 50", "count 0", ""), output.Replace("\r\n", "\n"));
     }
 
+    [Fact]
+    public void On_sdl_a_library_type_with_verbatim_names_keeps_its_statics_per_opener()
+    {
+        // "@event" and "@class" are the names "event" and "class": the binding's list and the sdl emitter both go by value.
+        const string lib = @"using ESharp;
+using ESharp.Platform;
+namespace @event;
+public sealed class Bag { public int V; }
+public static class @class
+{
+    private static int _n;
+    [LibraryFunction] public static int Add(int k) { Bag g = new Bag(); g.V = k; _n += g.V; Heap.Free(ref g); return _n; }
+}
+";
+        var r = CompileLibrary(lib);
+        Assert.True(r.Success, string.Join("\n", r.Diagnostics));
+        var binding = r.AmigaLibrary!.Binding;
+        Assert.Contains("[LibraryBinding(\"test.library\", \"event.Bag;event.class\")]", binding);
+        const string program = @"using ESharp;
+using ESharp.Platform;
+using @event;
+public static class P
+{
+    [EntryPoint]
+    public static int Main()
+    {
+        var a = TestLibrary.Open(3);
+        var b = TestLibrary.Open(3);
+        Dos.PutInt(a.Add(5)); Dos.PutStr("" ""); Dos.PutInt(b.Add(2)); Dos.PutStr(""\n"");
+        a.Close(); b.Close();
+        return 0;
+    }
+}";
+        var sdl = EsCompiler.Compile(new[] { new SourceFile("binding.cs", binding), new SourceFile("lib.cs", lib), new SourceFile("p.cs", program) },
+            new CompileOptions { Defines = Targets.Sdl.Defines, TargetName = "sdl" });
+        Assert.True(sdl.Success, string.Join("\n", sdl.Diagnostics));
+        Assert.Contains("(es_ol_0_d->", sdl.C!);   // the static is a member of the opener struct, not a C global
+        if (!HasGcc) return;
+        var (code, output) = RunWithHostGcc(sdl.C!);
+        Assert.True(code == 0, output);
+        Assert.Equal("5 2\n", output.Replace("\r\n", "\n"));   // each opener has its own _n
+    }
+
     /// <summary>
     /// Enter and Leave nest (issue #178): a call into one opener that calls into another (here the program, running inside a's call, calls
     /// b's functions: what a callback from a library function does) must put a's data and a's object list back at b's Leave, not the

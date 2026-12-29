@@ -74,7 +74,9 @@ internal sealed partial class CEmitter
             if (t.ContainingType == null) break;
             t = t.ContainingType;
         }
-        var name = t.OriginalDefinition.ToDisplayString();
+        // The names by value, as the binding's [LibraryBinding] list has them (ToDisplayString would write "@class" for a keyword name).
+        var name = t.OriginalDefinition.Name;
+        for (var n = t.ContainingNamespace; n is { IsGlobalNamespace: false }; n = n.ContainingNamespace) name = n.Name + "." + name;
         foreach (var l in _openerLibraries)
             if (l.Types.Contains(name)) return l;
         return null;

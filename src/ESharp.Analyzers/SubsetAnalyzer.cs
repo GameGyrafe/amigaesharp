@@ -103,11 +103,11 @@ public sealed partial class SubsetAnalyzer : DiagnosticAnalyzer
         };
         if (parameters == null) return;
         // static void Main(string[] args) is the one array parameter: the emitter builds it from the command line.
-        var isArgsEntry = c.Node is MethodDeclarationSyntax { Identifier.Text: "Main" } em && em.AttributeLists.SelectMany(l => l.Attributes).Any(a => a.Name.ToString() is "EntryPoint" or "EntryPointAttribute" or "ESharp.EntryPoint" or "ESharp.EntryPointAttribute")
+        var isArgsEntry = c.Node is MethodDeclarationSyntax { Identifier.ValueText: "Main" } em && em.AttributeLists.SelectMany(l => l.Attributes).Any(a => a.Name.ToString() is "EntryPoint" or "EntryPointAttribute" or "ESharp.EntryPoint" or "ESharp.EntryPointAttribute")
             && parameters.Parameters.Count == 1 && parameters.Parameters[0].Type is ArrayTypeSyntax { RankSpecifiers.Count: 1, ElementType: PredefinedTypeSyntax { Keyword.Text: "string" } };
         foreach (var p in parameters.Parameters)
             if (p.Type is ArrayTypeSyntax && !isArgsEntry)
-                ReportArray(c, p.GetLocation(), $"array parameter '{p.Identifier.Text}'");
+                ReportArray(c, p.GetLocation(), $"array parameter '{p.Identifier.ValueText}'");
         if (returnType is ArrayTypeSyntax)
             ReportArray(c, returnType.GetLocation(), "array return type");
     }
@@ -119,7 +119,7 @@ public sealed partial class SubsetAnalyzer : DiagnosticAnalyzer
         if (decl.Parent is not (LocalDeclarationStatementSyntax or FieldDeclarationSyntax)) return;
         var init = v.Initializer?.Value;
         if (init is ArrayCreationExpressionSyntax or ImplicitArrayCreationExpressionSyntax or InitializerExpressionSyntax) return;
-        ReportArray(c, v.GetLocation(), $"array '{v.Identifier.Text}' must be initialised with 'new T[N]' or an initializer list");
+        ReportArray(c, v.GetLocation(), $"array '{v.Identifier.ValueText}' must be initialised with 'new T[N]' or an initializer list");
     }
 
     private static void CheckArrayAssignment(SyntaxNodeAnalysisContext c)
@@ -204,7 +204,7 @@ public sealed partial class SubsetAnalyzer : DiagnosticAnalyzer
         {
             if (baseType.IsGenericType || baseType.IsStatic || baseType.TypeKind != TypeKind.Class)
             {
-                c.ReportDiagnostic(Diagnostic.Create(Descriptors.HeapClass, decl.Identifier.GetLocation(), decl.Identifier.Text,
+                c.ReportDiagnostic(Diagnostic.Create(Descriptors.HeapClass, decl.Identifier.GetLocation(), decl.Identifier.ValueText,
                     $"it inherits from '{baseType.Name}': only a plain, non-generic class can be a base class"));
                 return;
             }
@@ -213,7 +213,7 @@ public sealed partial class SubsetAnalyzer : DiagnosticAnalyzer
             {
                 if (!IsExtensible(baseType))
                 {
-                    c.ReportDiagnostic(Diagnostic.Create(Descriptors.HeapClass, decl.Identifier.GetLocation(), decl.Identifier.Text,
+                    c.ReportDiagnostic(Diagnostic.Create(Descriptors.HeapClass, decl.Identifier.GetLocation(), decl.Identifier.ValueText,
                         $"it inherits from '{baseType.Name}', a library class that is not marked [Extensible]: only library classes made for it (such as GtWindow) can be base classes"));
                     return;
                 }
@@ -226,14 +226,14 @@ public sealed partial class SubsetAnalyzer : DiagnosticAnalyzer
                 {
                     if (!IsExtensible(baseType))
                     {
-                        c.ReportDiagnostic(Diagnostic.Create(Descriptors.PackageDerive, decl.Identifier.GetLocation(), decl.Identifier.Text,
+                        c.ReportDiagnostic(Diagnostic.Create(Descriptors.PackageDerive, decl.Identifier.GetLocation(), decl.Identifier.ValueText,
                             baseType.OriginalDefinition.ToDisplayString(), package));
                         return;
                     }
                 }
                 else
                 {
-                    c.ReportDiagnostic(Diagnostic.Create(Descriptors.HeapClass, decl.Identifier.GetLocation(), decl.Identifier.Text,
+                    c.ReportDiagnostic(Diagnostic.Create(Descriptors.HeapClass, decl.Identifier.GetLocation(), decl.Identifier.ValueText,
                         $"it inherits from '{baseType.Name}': only a plain, non-generic class declared in the program, an [Extensible] E# library class or an [Extensible] class of an E# library package can be a base class"));
                     return;
                 }
@@ -245,7 +245,7 @@ public sealed partial class SubsetAnalyzer : DiagnosticAnalyzer
             var dynamic = prop.Modifiers.Any(m => m.IsKind(SyntaxKind.VirtualKeyword) || m.IsKind(SyntaxKind.OverrideKeyword));
             var bodiless = prop.ExpressionBody == null && prop.AccessorList != null && prop.AccessorList.Accessors.All(a => a.Body == null && a.ExpressionBody == null);
             if (dynamic && bodiless)
-                c.ReportDiagnostic(Diagnostic.Create(Descriptors.HeapClass, prop.Identifier.GetLocation(), decl.Identifier.Text,
+                c.ReportDiagnostic(Diagnostic.Create(Descriptors.HeapClass, prop.Identifier.GetLocation(), decl.Identifier.ValueText,
                     "a virtual or override property needs accessors with bodies (an automatic property cannot be virtual)"));
         }
     }
@@ -261,11 +261,11 @@ public sealed partial class SubsetAnalyzer : DiagnosticAnalyzer
         foreach (var member in decl.Members)
         {
             if (member is MethodDeclarationSyntax { TypeParameterList: null, Body: null, ExpressionBody: null }) continue;
-            c.ReportDiagnostic(Diagnostic.Create(Descriptors.Interfaces, member.GetLocation(), decl.Identifier.Text,
+            c.ReportDiagnostic(Diagnostic.Create(Descriptors.Interfaces, member.GetLocation(), decl.Identifier.ValueText,
                 member is MethodDeclarationSyntax ? "generic methods and default implementations are not supported" : "only plain methods are supported"));
         }
         if (decl.TypeParameterList != null)
-            c.ReportDiagnostic(Diagnostic.Create(Descriptors.Interfaces, decl.Identifier.GetLocation(), decl.Identifier.Text, "generic interfaces are not supported"));
+            c.ReportDiagnostic(Diagnostic.Create(Descriptors.Interfaces, decl.Identifier.GetLocation(), decl.Identifier.ValueText, "generic interfaces are not supported"));
     }
 
     private static void CheckGenericDeclaration(SyntaxNodeAnalysisContext c)
@@ -273,7 +273,7 @@ public sealed partial class SubsetAnalyzer : DiagnosticAnalyzer
         var (list, name, loc) = c.Node switch
         {
             // Generic structs and methods are monomorphised; generic classes would be heap types.
-            ClassDeclarationSyntax x => (x.TypeParameterList, x.Identifier.Text, x.Identifier.GetLocation()),
+            ClassDeclarationSyntax x => (x.TypeParameterList, x.Identifier.ValueText, x.Identifier.GetLocation()),
             _ => (null, "", Location.None),
         };
         if (list != null)
@@ -466,7 +466,7 @@ public sealed partial class SubsetAnalyzer : DiagnosticAnalyzer
             if (typeInfo is { IsReferenceType: true } && typeInfo.SpecialType != SpecialType.System_String)
             {
                 foreach (var v in field.Declaration.Variables)
-                    c.ReportDiagnostic(Diagnostic.Create(Descriptors.ReferenceField, v.GetLocation(), v.Identifier.Text, decl.Identifier.Text));
+                    c.ReportDiagnostic(Diagnostic.Create(Descriptors.ReferenceField, v.GetLocation(), v.Identifier.ValueText, decl.Identifier.ValueText));
             }
         }
     }

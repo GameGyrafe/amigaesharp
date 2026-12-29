@@ -68,7 +68,7 @@ internal static class PackageChecks
                         _ => null,
                     };
                     if (feature != null && package.Manifest != null && !package.Manifest.Declares(feature))
-                        diagnostics.Add(Diagnostic.Create(Descriptors.PackageFeature, attr.GetLocation(), package.Id, feature, method.Identifier.Text));
+                        diagnostics.Add(Diagnostic.Create(Descriptors.PackageFeature, attr.GetLocation(), package.Id, feature, method.Identifier.ValueText));
                 }
         }
 
