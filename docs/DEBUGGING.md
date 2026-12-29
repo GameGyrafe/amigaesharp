@@ -20,7 +20,10 @@ Trace.Where("loading");               // loading: hunk 0 offset 0x912 (see eshar
   On a real machine use a terminal at 9600 baud (what `RawIOInit` sets). The vectors are in no NDK header, so the C prelude calls them
   directly (m68k) or through `proto/exec.h` (AROS). AmigaOS 4 sends the text through exec `DebugPrintF` to the kernel debug output
   (the serial port with the kernel option `serial`, as the os4 VM runs use it: `esharp run --target os4 --trace --serial f` shows
-  the lines). MorphOS has no serial trace yet (the calls compile to nothing).
+  the lines). MorphOS also uses exec `RawPutChar`, which its kernel sends to the serial port with a time stamp in front of each
+  line (the runner removes it); each line goes out in one piece with interrupts off, so the run harness's own output lines on
+  the same port cannot land inside it (docs/STATUS.md, MorphOS runner). `esharp run --target morphos --trace --serial f` shows
+  the lines, as on os4.
 - **On the host** the text goes to standard error (`Trace.Out`, which tests can replace).
 - **In FS-UAE:** `esharp run samples/trace --trace --headless --serial trace.txt` points the emulator's serial port at a file
   (`serial_port = <file>` in the generated config) and prints the file after the run, on standard error, below the program output.
@@ -34,6 +37,7 @@ esharp addr samples/crash 0 99a --docker <m68k image>                           
 esharp addr samples/crash 3 4 --docker <m68k image>                                     # a chip data hunk
 esharp addr samples/crash --target aros "Segment 1 .text (0x41A720C0) Offset 0xD15" --docker   # pasted from the AROS alert
 esharp addr samples/crash --target os4 "Es_CrashSample_Program_Main()+0x108" --docker           # pasted from the Grim Reaper
+esharp addr samples/crash --target morphos "SRR0[0x1511c650] -> ESTEST:crash [Hunk 1 Offset 0x000018f8]" --docker   # MorphOS exception report
 esharp addr samples/crash                                                               # no address: list the hunks or sections
 ```
 
@@ -60,6 +64,7 @@ section 1 .text offset 0xd15
 | m68k | SegTracker, Enforcer, MuForce: "hunk N offset X"; `Trace.Where` | `0 e4`, `0:e4`, `0:0xe4`, `hunk 0 offset 0xe4`, `Symbol+0x10` (global symbols) |
 | AROS x86-64, i386 | the "Program failed" alert: `Module crash Segment 1 .text (0x…) Offset 0x…` and `Function X (0x…) Offset 0x…`; `Trace.Where` | the whole line or `1 d15`, `.text d15`, `segment 1 .text offset 0xd15`, `Function+0xa5` |
 | AmigaOS 4 | the Grim Reaper / kernel crash log: `ESTEST:crash:Es_..._Main()+0x108 (section 1 @ 0x1114)`; `Trace.Where` | the whole line (the symbol form is used), `Symbol+0x10`, `1 1118` (section and offset), or an address as in the file (`0x100118c`) |
+| MorphOS | the exception report on the serial port: `SRR0[0x…] -> ESTEST:crash [Hunk 1 Offset 0x000018f8]` (also the `LR[…]` and `StackFrame[…]` lines); `Trace.Where` | the whole line or its `[Hunk N Offset X]` part, `hunk 1 offset 0x18f8`, `1 18f8`, `.text 18f8`, `Symbol+0x10` |
 
 The project directory form picks `obj/<target>/<name>`: m68k when it is there, else the one build found; `--target` picks another.
 `--docker` with no image takes the target's image (esharp-amiga-toolchain, or esharp-aros-i386 for aros-i386); `--toolchain` or
@@ -92,7 +97,12 @@ hunk-0 code offsets the old way (the object's code relative to `_main`) and give
 binutils read no DWARF 5). `esharp addr` reads the exe's section table and symbols itself and runs the target's `addr2line -f -i`
 on the `.debug` file for code, which also says when a function was inlined into another. An AROS exe is a relocatable ELF and AROS
 loads each section on its own: its alert's "Segment N" is the ELF section index (`.text` is 1) and "Offset" is the offset in that
-section. If a pasted line gives a segment number and a section name that disagree, the name is used (with a note). An AmigaOS 4 exe is an ELF executable with addresses from 0x01000000; the Grim Reaper's `Symbol()+0x…` is exact. Its
+section. If a pasted line gives a segment number and a section name that disagree, the name is used (with a note). A MorphOS exe
+is a relocatable ELF too, but MorphOS numbers its hunks its own way: the loaded sections (allocated, not empty) in section-table
+order, counted from 1, except that `.sbss` goes into the hunk of the `.sdata` before it, after its bytes. So `.text` is hunk 1,
+and in samples/crash `.data` (section 13) is hunk 8, `.sdata` and `.sbss` (15 and 17) hunk 9 and `.bss` (18) hunk 10. That was
+found in the MorphOS 3.21 VM by asking sysdebug.library about a symbol of every loaded section; `esharp addr --target morphos`
+with no address lists each section's hunk. Empty sections were not seen (left out as a guess). An AmigaOS 4 exe is an ELF executable with addresses from 0x01000000; the Grim Reaper's `Symbol()+0x…` is exact. Its
 "section 1 @ 0x…" was 4 less than the section offset of the same instruction in both crashes produced here (checked against the
 crash-site disassembly in the log), so when a pasted line has both, the symbol form is used.
 
@@ -116,12 +126,14 @@ to the serial trace, in the crash reports' form, so it can go straight to `eshar
 main: hunk 0 offset 0x912                (m68k: the segment list of the program is walked for the hunk that holds the call)
 main: segment 1 .text offset 0xc7f       (AROS: debug.library DecodeLocationA, the numbers the AROS alert uses)
 main: _start+0x102c                      (AmigaOS 4: relative to the start-up code's _start symbol)
+main: hunk 1 offset 0x17f0               (MorphOS: sysdebug.library SysDebugFindSeg, the numbers of its exception report)
 ```
 
 The address is inside the call instruction (the return address minus 2 on m68k, 4 on PowerPC, 1 on x86), so the mapped line is the
 line of the call; the call is never a tail jump. Use it to see how far a program got before it crashed, or to find where a line's
 code is. On m68k the hunk comes from the CLI's `cli_Module` (a program started from the shell); a Workbench start falls back to
-`pr_SegList` entry 3 (not tried). MorphOS prints the label only (no code offset yet); SDL and the host print the label and a note.
+`pr_SegList` entry 3 (not tried). On MorphOS sysdebug.library is opened for the call (if it does not open, the line gives the
+address instead); SDL and the host print the label and a note.
 
 `esharp run samples/crash --args CRASH` ends with a timeout by design: the program crashes on purpose and the emulator then
 sits in the "Software Failure" requester (or the hosted AROS alert), which nobody dismisses, so `esharp run` stops it when
@@ -137,7 +149,10 @@ screenshot, not the exit status.
   and chip bss maps to `Weights`, `_calls`, `Pattern` and `Buffer` (their places worked out from the map and the object's symbols).
   Built for aros, aros-i386 and os4: the `.text` of the exe and the `.debug` file are byte for byte the same, and each call of
   `es_trace_where_at` found in the disassembly maps to its `Trace.Where` line (27, 51, 38 inlined into Main at 60, 44), given as
-  section and offset, as the AROS alert line, as `Symbol()+0x…` and as an os4 address.
+  section and offset, as the AROS alert line, as `Symbol()+0x…` and as an os4 address. Built for morphos: the same, plus the
+  `hunk 1 offset` and `[Hunk 1 Offset …]` forms (the store four instructions after the Poke call maps to line 45), a static field
+  of `.data` and `DOSBase` in `.sbss` given by their MorphOS hunk and offset; the hunk numbering on the section table of the
+  samples/crash build (no toolchain); and the MorphOS `Trace.Where` C with host gcc against a stand-in sysdebug.library.
 - Kickstart 3.1 (40.069) in FS-UAE, A1200, `esharp run samples/crash --trace --serial trace.txt --args CRASH`: the trace has
   `main: hunk 0 offset 0x912`, `checksum: hunk 0 offset 0x7f8`, `divide: hunk 0 offset 0x99a`; `esharp addr` maps them to
   `Crash.cs:51`, `:27` and `:38` (the `Trace.Where` lines; Divide is inlined into Main). Then the zero divide shows the "Software
@@ -152,7 +167,17 @@ screenshot, not the exit status.
   (section 1 @ 0x1114)`, which maps to `Crash.cs:45`, `_box!.Value = value;` in Poke, inlined into Main at line 61 (the `stw` the
   log's crash-site disassembly marks; its section offset is 0x1118), and the four trace lines (`_start+0x102c`, `+0xa60`,
   `+0x10fc`, `+0x1110`) map to lines 51, 27, 38 and 44.
-- Not checked: a real Amiga (SegTracker, Enforcer, MuForce output), a Workbench start, MorphOS, a Grim Reaper requester's own
+- MorphOS 3.21 in the QEMU VM (`esharp run samples/crash --target morphos --trace --serial f --args CRASH`): the trace has
+  `main: hunk 1 offset 0x17f0`, `checksum: … 0x11e0`, `divide: … 0x18c4`, `poke: … 0x18e8`, the `bl es_trace_where_at`
+  instructions of the disassembly, which `esharp addr` maps to lines 51, 27, 38 and 44. The zero divide does not trap (the program
+  printed 1 as its result and went on). The write through the null reference made MorphOS print an exception report to the serial
+  port (`Exception 3 <Illegal Data Access at 00000000 …, Store is not allowed because of protection modes>`, registers, the stack
+  history, ending with `End of Exception State Dump`); its `SRR0[…] -> ESTEST:crash [Hunk 1 Offset 0x000018f8]` maps to `Crash.cs:45`,
+  `_box!.Value = value;` in Poke, inlined into Main at line 61, which is the `stw r31,0(r10)` of the disassembly (the `LR` line,
+  0x18ec, maps to the same line). Then the program ran on: it printed `still running: nothing trapped` and returned 0. No requester
+  or alert was on the screen (the screenshot after SHOT is the plain screen). In all three runs the store did not end the
+  program; whether MorphOS always goes on after such a fault was not looked into.
+- Not checked: a real Amiga (SegTracker, Enforcer, MuForce output), a Workbench start, MorphOS on real hardware, a Grim Reaper requester's own
   window text (the same report was read from the serial log), whether the os4 "section @" offset is always 4 below.
 
 ### What a crash shows on the emulator
