@@ -153,6 +153,27 @@ Dos.PutStr($""{F3(@class: 1)} {F3(b: 2, @class: 3)} {Log}\n"");";
         AssertRuns(Program(members, body), "16 32 19\n");
     }
 
+    [Fact]
+    public void Verbatim_and_escaped_names_reach_the_C_by_value()
+    {
+        // Object initializer fields, a unicode-escaped local, out and pattern designations and a foreach variable, each named by value in the C.
+        const string members = @"
+class Box { public int @class; public int b\u0065e; }
+static bool Get(out int v) { v = 7; return true; }";
+        const string body = @"
+var box = new Box { @class = 4, bee = 1 };
+int \u0061bc = 3; abc++;
+Get(out var @do);
+int o = 6;
+int pat = o is var @class && @class > 5 ? @class : 0;
+int[] xs = { 1, 2, 3 };
+int sum = 0;
+foreach (var @int in xs) sum += @int * 2;
+Dos.PutStr($""{box.@class} {box.bee} {abc} {@do} {pat} {sum}\n"");
+Heap.Free(ref box);";
+        AssertRuns(Program(members, body), "4 1 4 7 6 12\n");
+    }
+
     #endregion
 
     #region Constructors

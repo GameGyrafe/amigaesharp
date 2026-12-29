@@ -361,7 +361,8 @@ public static class AmigaLibraries
         var typeNames = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var (_, d) in types)
         {
-            var nsName = d.Ancestors().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.BaseNamespaceDeclarationSyntax>().Reverse().Select(n => n.Name.ToString());
+            var nsName = d.Ancestors().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.BaseNamespaceDeclarationSyntax>().Reverse()
+                .SelectMany(n => n.Name.DescendantNodesAndSelf().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax>().Select(i => i.Identifier.ValueText));   // by value ("@event" is "event"), as OpenerOf and the host's reflection names
             var full = string.Join(".", nsName.Append(d.Identifier.ValueText));
             if (d is Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax { TypeParameterList: not null }) continue;   // generic: no statics of its own to keep apart
             typeNames.Add(full);
