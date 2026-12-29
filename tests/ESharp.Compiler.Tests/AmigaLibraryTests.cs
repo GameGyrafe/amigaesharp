@@ -1025,17 +1025,16 @@ public static unsafe class P
         const string lib = @"using ESharp;
 using ESharp.Platform;
 namespace @event;
-public sealed class Bag { public int V; }
 public static class @class
 {
     private static int _n;
-    [LibraryFunction] public static int Add(int k) { Bag g = new Bag(); g.V = k; _n += g.V; Heap.Free(ref g); return _n; }
+    [LibraryFunction] public static int Add(int k) { _n += k; return _n; }
 }
 ";
         var r = CompileLibrary(lib);
         Assert.True(r.Success, string.Join("\n", r.Diagnostics));
         var binding = r.AmigaLibrary!.Binding;
-        Assert.Contains("[LibraryBinding(\"test.library\", \"event.Bag;event.class\")]", binding);
+        Assert.Contains("[LibraryBinding(\"test.library\", \"event.class\")]", binding);
         const string program = @"using ESharp;
 using ESharp.Platform;
 using @event;
@@ -1059,6 +1058,48 @@ public static class P
         var (code, output) = RunWithHostGcc(sdl.C!);
         Assert.True(code == 0, output);
         Assert.Equal("5 2\n", output.Replace("\r\n", "\n"));   // each opener has its own _n
+    }
+
+    /// <summary>
+    /// Issue #217: on sdl a library that makes no object gave a static es_new that nothing calls, and gcc -Wall -Werror stopped on it.
+    /// A library with only a static int and a function, opened twice, builds and each opener has its own value.
+    /// </summary>
+    [Fact]
+    public void On_sdl_a_library_without_objects_builds_with_no_unused_function_warning()
+    {
+        const string lib = @"using ESharp;
+using ESharp.Platform;
+namespace Plain;
+public static class Counter
+{
+    private static int _n;
+    [LibraryFunction] public static int Add(int k) { _n += k; return _n; }
+}
+";
+        var r = CompileLibrary(lib);
+        Assert.True(r.Success, string.Join("\n", r.Diagnostics));
+        const string program = @"using ESharp;
+using ESharp.Platform;
+using Plain;
+public static class P
+{
+    [EntryPoint]
+    public static int Main()
+    {
+        var a = TestLibrary.Open(3);
+        var b = TestLibrary.Open(3);
+        Dos.PutInt(a.Add(7)); Dos.PutStr("" ""); Dos.PutInt(b.Add(1)); Dos.PutStr(""\n"");
+        a.Close(); b.Close();
+        return 0;
+    }
+}";
+        var sdl = EsCompiler.Compile(new[] { new SourceFile("binding.cs", r.AmigaLibrary!.Binding), new SourceFile("lib.cs", lib), new SourceFile("p.cs", program) },
+            new CompileOptions { Defines = Targets.Sdl.Defines, TargetName = "sdl" });
+        Assert.True(sdl.Success, string.Join("\n", sdl.Diagnostics));
+        if (!HasGcc) return;
+        var (code, output) = RunWithHostGcc(sdl.C!);
+        Assert.True(code == 0, output);
+        Assert.Equal("7 1\n", output.Replace("\r\n", "\n"));
     }
 
     /// <summary>

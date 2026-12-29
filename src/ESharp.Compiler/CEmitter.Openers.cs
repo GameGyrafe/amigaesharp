@@ -256,7 +256,7 @@ internal sealed partial class CEmitter
         "/* sdl with E# libraries compiled in: an object made during a library call is in its opener's list (freed when the opener closes). */",
         "struct es_ol_block { struct es_ol_block *next, *prev; void **owner; void *pad; };",
         "static void **es_ol_heap;   /* the running opener's list, or NULL outside a library call */",
-        "static void *es_new(size_t n)",
+        "static __attribute__((unused)) void *es_new(size_t n)",
         "{",
         "    struct es_ol_block *b = (struct es_ol_block *)calloc(1, sizeof *b + n);",
         "    if (b == NULL) { es_errstr(\"out of memory\\n\"); es_fatal(); }",
