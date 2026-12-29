@@ -1600,6 +1600,9 @@ internal sealed partial class CEmitter
         var pre = new StringBuilder();
         var args = new List<string>();
         var inPlace = temps ? arguments.ToList() : ByPosition(arguments, invoke).ToList();   // named arguments only without temporaries
+        // Issue #88: a delegate type with optional parameters; the defaults are constants, so they need no temporaries.
+        var omitted = OmittedParameters(arguments, invoke);
+        if (!temps && omitted.Count > 0) { args.AddRange(CallArgs(arguments, invoke, at)); inPlace.Clear(); }
         for (var i = 0; i < inPlace.Count; i++)
         {
             var value1 = Argument(inPlace[i], invoke);
@@ -1608,6 +1611,7 @@ internal sealed partial class CEmitter
             pre.Append($"{Decl(invoke.Parameters[i].Type, a, at)} = {value1}; ");
             args.Add(a);
         }
+        if (temps) args.AddRange(omitted.Select(p => DefaultArgument(p, at)));
         var call = $"{t}.fn({string.Join(", ", args.Prepend($"{t}.env"))})";
         var head = $"{CType(type, at)} {t} = {value}; ";
         if (skipNull) return $"({{ {head}if ({t}.fn != NULL) {{ es_frame_hold({t}.env); {pre}{call}; es_frame_release({t}.env); }} }})";
@@ -1723,13 +1727,20 @@ internal sealed partial class CEmitter
         var dt = CType(ev.Type, at);
         var e = $"_ev{++_temp}";
         var sb = new StringBuilder($"({{ es_event *{e} = &({place}); ");
-        var names = new List<string> { $"{e}->items[{e}_i].env" };
+        // The arguments go into temporaries in the order written (C# runs them so), then to the handlers in parameter order: a named
+        // argument goes where its parameter is, and a left-out optional parameter gets its default (issue #88).
+        var slots = new string?[invoke.Parameters.Length];
         for (var i = 0; i < args.Arguments.Count; i++)
         {
-            var tmp = $"{e}_a{i}";
-            sb.Append($"{Decl(invoke.Parameters[i].Type, tmp, at)} = {Expr(args.Arguments[i].Expression, top: true)}; ");
-            names.Add(tmp);
+            var k = ParameterIndex(args.Arguments[i], i, invoke);
+            var tmp = $"{e}_a{k}";
+            sb.Append($"{Decl(invoke.Parameters[k].Type, tmp, at)} = {Expr(args.Arguments[i].Expression, top: true)}; ");
+            slots[k] = tmp;
         }
+        foreach (var p in OmittedParameters(args.Arguments, invoke)) slots[invoke.Parameters.IndexOf(p)] = DefaultArgument(p, at);
+        var names = new List<string> { $"{e}->items[{e}_i].env" };
+        for (var k = 0; k < slots.Length; k++)
+            names.Add(slots[k] ?? Unsupported(at, $"raising event '{ev.Name}' without an argument for '{invoke.Parameters[k].Name}'"));
         sb.Append($"int32_t {e}_n = {e}->count; uint32_t {e}_s = es_event_begin({e}); ");
         sb.Append($"for (int32_t {e}_i = 0; {e}_i < {e}_n; {e}_i++) if ({e}->items[{e}_i].dead == 0 || {e}->items[{e}_i].dead > {e}_s) ((__typeof__((({dt} *)0)->fn)){e}->items[{e}_i].fn)({string.Join(", ", names)}); ");
         sb.Append($"es_event_end({e}); }})");
@@ -1755,7 +1766,7 @@ internal sealed partial class CEmitter
         var spills = plan == null ? null : Spill(flat, plan, ca);
         try
         {
-            var args = ByPosition(inv.ArgumentList.Arguments, invoke).Select(a => Argument(a, invoke)).Prepend($"{t}.env");
+            var args = CallArgs(inv.ArgumentList.Arguments, invoke, inv).Prepend($"{t}.env");
             var call = $"{t}.fn({string.Join(", ", args)});";
             return spills == null ? $"({{ {head}if ({t}.fn != NULL) {call} }})" : $"({{ {head}if ({t}.fn != NULL) {{ {spills.Pre}{call} }} }})";
         }
