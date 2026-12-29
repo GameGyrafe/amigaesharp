@@ -9,7 +9,7 @@ namespace ESharp.Compiler.Tests;
 
 /// <summary>
 /// <c>esharp addr</c> beyond the trace sample (TraceAddrTests): the hunk table and the linker map of an m68k build with chip
-/// data, ELF builds (AROS x86-64 and i386, AmigaOS 4), the address forms of the crash reports, and Trace.Where.
+/// data, ELF builds (AROS x86-64 and i386, AmigaOS 4, MorphOS), the address forms of the crash reports, and Trace.Where.
 /// </summary>
 public class AddrTests
 {
@@ -124,8 +124,48 @@ Linker script and memory map
         Assert.Equal(new Addr.Where(null, null, "Es_CrashSample_Program_Main", 0xe0, false), W("ESTEST:crash:Es_CrashSample_Program_Main()+0xe0 (section 1 @ 0x1098)"));
         Assert.Equal(new Addr.Where(null, null, "_start", 0x1094, false), W("_start+0x1094"));                    // Trace.Where on AmigaOS 4
         Assert.Equal(new Addr.Where(null, null, null, 0x1001110, true), W("0x1001110"));
+        // MorphOS: its exception report (SRR0, LR and stack frame lines) and Trace.Where.
+        Assert.Equal(new Addr.Where(1, null, null, 0x18f8, false), W("SRR0[0x1540c188] -> ESTEST:crash [Hunk 1 Offset 0x000018f8]"));
+        Assert.Equal(new Addr.Where(0, null, null, 0x26fbc, false), W("StackFrame[ 5].LR[0x102d6b9c] -> dos.elf [Hunk 0 Offset 0x00026fbc Function RunCommand]"));
+        Assert.Equal(new Addr.Where(8, null, null, 0xa4, false), W("[Hunk 8 Offset 0x000000a4]"));
+        Assert.Equal(new Addr.Where(1, null, null, 0x18e8, false), W("hunk 1 offset 0x18e8"));
         Assert.False(Addr.TryParseWhere(new[] { "nonsense", "here" }, out _));
         Assert.False(Addr.TryParseAddress(new[] { ".text", "10" }, out _, out _));
+    }
+
+    /// <summary>The section table of samples/crash built for morphos (sizes and alignment as the build gave them).</summary>
+    private static Addr.ElfImage MorphOsCrashSections()
+    {
+        Addr.ElfSection S(int i, string name, int type, long flags, long size, long align = 4) => new(i, name, type, flags, 0, size, 0, align);
+        const int Bits = 1, NoBits = 8, Rela = 4;
+        const long A = 2, AX = 6, WA = 3;
+        var sections = new List<Addr.ElfSection>
+        {
+            S(0, "", 0, 0, 0), S(1, ".text", Bits, AX, 0x7cb4), S(2, ".rela.text", Rela, 0x40, 0x2004), S(3, ".init", Bits, AX, 0x2c),
+            S(4, ".rela.init", Rela, 0x40, 0x18), S(5, ".fini", Bits, AX, 0x2c), S(6, ".rela.fini", Rela, 0x40, 0x18), S(7, ".ctdt", Bits, WA, 0x60),
+            S(8, ".rela.ctdt", Rela, 0x40, 0x84), S(9, ".rodata", Bits, A, 0x298), S(10, ".rela.rodata", Rela, 0x40, 0x9c), S(11, ".ctors", Bits, WA, 8),
+            S(12, ".dtors", Bits, WA, 8), S(13, ".data", Bits, WA, 0x1fa), S(14, ".rela.data", Rela, 0x40, 0x54), S(15, ".sdata", Bits, WA, 0x22),
+            S(16, ".rela.sdata", Rela, 0x40, 0x18), S(17, ".sbss", NoBits, WA, 0x58), S(18, ".bss", NoBits, WA, 0xc8c), S(19, ".comment", Bits, 0x30, 0x88, 1),
+        };
+        return new Addr.ElfImage(false, 1, 20, sections, new List<Addr.ElfSymbol>());
+    }
+
+    [Fact]
+    public void MorphOs_hunks_are_the_loaded_sections_from_1_with_sbss_after_sdata()
+    {
+        // As found in the MorphOS VM with sysdebug.library (docs/DEBUGGING.md): .text 1, .init 2, ..., .data 8, .sdata and .sbss 9, .bss 10.
+        var hunks = Addr.MorphOsHunks(MorphOsCrashSections());
+        Assert.Equal(new[] { (1, ".text"), (2, ".init"), (3, ".fini"), (4, ".ctdt"), (5, ".rodata"), (6, ".ctors"), (7, ".dtors"), (8, ".data"), (9, ".sdata"), (9, ".sbss"), (10, ".bss") },
+            hunks.Select(h => (h.Hunk, h.Section.Name)));
+        Assert.Equal(0x24, hunks.Single(h => h.Section.Name == ".sbss").Start);   // after the 0x22 bytes of .sdata, aligned to 4
+        (string, long)? At(int hunk, long offset) => Addr.MorphOsLocate(hunks, hunk, offset) is { } f ? (f.Section.Name, f.Offset) : null;
+        Assert.Equal((".text", 0x18f8L), At(1, 0x18f8));
+        Assert.Equal((".data", 0xa4L), At(8, 0xa4));
+        Assert.Equal((".sdata", 0x10L), At(9, 0x10));
+        Assert.Equal((".sbss", 0x20L), At(9, 0x44));
+        Assert.Equal((".bss", 0x91cL), At(10, 0x91c));
+        Assert.Null(At(11, 0));
+        Assert.Null(At(0, 0));
     }
 
     [Fact]
@@ -212,6 +252,44 @@ Linker script and memory map
         var (code, output) = RunWithHostGcc(c);
         Assert.Equal(0, code);
         Assert.Equal("42\n", output);
+    }
+
+    [Fact]
+    public void Trace_Where_on_morphos_asks_sysdebug_for_the_hunk_and_offset_of_the_call()
+    {
+        var c = CompileOk(Program("", WhereProgram), Targets.MorphOs.ToOptions(trace: true)).Replace("\r\n", "\n");
+        Assert.Contains("SysDebugFindSeg(", c);
+        if (!HasGcc) return;
+        // The Trace.Where block with __MORPHOS__ against a stand-in sysdebug.library: it is asked about an address inside the call
+        // in main (between main's start and the address after the call), and its hunk and offset are printed as MorphOS prints them.
+        // Then without the library: the label and the address.
+        var start = c.IndexOf("/* Trace.Where:", StringComparison.Ordinal);
+        var end = c.IndexOf("#endif\n\n", c.IndexOf("#elif defined(__MORPHOS__)", start, StringComparison.Ordinal), StringComparison.Ordinal);
+        var block = c[start..(end + "#endif\n".Length)];
+        const string shim = "#include <stdio.h>\n#include <stdint.h>\n#include <string.h>\n#define __MORPHOS__ 1\n" +
+            "typedef uint32_t ULONG; typedef unsigned char *STRPTR; typedef const unsigned char *CONST_STRPTR;\n" +
+            "struct Library { int open; };\nstatic struct Library es_lib; static int es_nolib; static ULONG es_asked;\n" +
+            "static struct Library *OpenLibrary(CONST_STRPTR name, ULONG v) { (void)v; if (es_nolib || strcmp((const char *)name, \"sysdebug.library\")) return NULL; es_lib.open++; return &es_lib; }\n" +
+            "static void CloseLibrary(struct Library *l) { l->open--; }\n" +
+            "static void es_rawioinit(void) { }\nstatic void es_rawputchar(int32_t c) { putchar(c); }\n";
+        const string sysdebug = "#define SysDebugFindSeg(a, n, o) es_find(SysDebugBase, (a), (n), (o))\n" +
+            "static STRPTR es_find(struct Library *base, ULONG a, ULONG *n, ULONG *o) { (void)base; es_asked = a; *n = 1; *o = 0x18e8; return (STRPTR)\"crash\"; }\n";
+        var (code, output) = RunWithHostGcc(shim + block + @"
+int main(void)
+{
+    es_trace_where(""poke"");
+after:
+    printf(""asked inside main: %d, library closed: %d\n"", es_asked > (ULONG)(uintptr_t)&main && es_asked < (ULONG)(uintptr_t)&&after, es_lib.open == 0);
+    es_nolib = 1;
+    es_trace_where(""nolib"");
+    return 0;
+}
+", new Dictionary<string, string> { ["proto/sysdebug.h"] = sysdebug });
+        Assert.True(code == 0, output);
+        var lines = output.Split('\n');
+        Assert.Equal("poke: hunk 1 offset 0x18e8", lines[0]);
+        Assert.Equal("asked inside main: 1, library closed: 1", lines[1]);
+        Assert.Matches(@"^nolib: not found by sysdebug\.library, address 0x[0-9a-f]+$", lines[2]);
     }
 
     [Fact]
@@ -518,6 +596,9 @@ Linker script and memory map
     [DockerImageFact("esharp-amiga-toolchain")]
     public void Elf_build_maps_trace_calls_to_their_lines_os4() => ElfBuildMapsTraceCalls("os4", "esharp-amiga-toolchain");
 
+    [DockerImageFact("esharp-amiga-toolchain")]
+    public void Elf_build_maps_trace_calls_to_their_lines_morphos() => ElfBuildMapsTraceCalls("morphos", "esharp-amiga-toolchain");
+
     private static void ElfBuildMapsTraceCalls(string target, string image)
     {
         var dir = TempDir(target);
@@ -563,8 +644,25 @@ Linker script and memory map
 
             var data = elf.Symbols.Single(s => s.Name == "Es_CrashSample_Program_Weights");
             var dataSection = elf.Sections[data.Section];
+            var morphos = target == "morphos";
+            // MorphOS numbers its hunks its own way: the number of the hunk the section is in, and the offset in that hunk.
+            var dataPiece = morphos ? Addr.MorphOsHunks(elf).Single(h => h.Section.Index == dataSection.Index) : null;
             Assert.Contains("nearest symbol Es_CrashSample_Program_Weights + 0x4",
-                Lookup(exe, target, image, dataSection.Index.ToString(), (data.Value + 4 - (elf.Relocatable ? 0 : dataSection.Address)).ToString("x")));
+                Lookup(exe, target, image, (dataPiece?.Hunk ?? dataSection.Index).ToString(), (data.Value + 4 + (dataPiece?.Start ?? 0) - (elf.Relocatable ? 0 : dataSection.Address)).ToString("x")));
+            if (morphos)
+            {
+                Assert.Equal(1, Addr.MorphOsHunks(elf).Single(h => h.Section.Name == ".text").Hunk);
+                // As Trace.Where prints it, and as the exception report's SRR0 line gives it.
+                Assert.Contains("Crash.cs:44", Lookup(exe, target, image, $"hunk 1 offset 0x{inMain[2]:x}"));
+                var srr0 = Lookup(exe, target, image, $"SRR0[0x1540c188] -> ESTEST:crash [Hunk 1 Offset 0x{inMain[2] + 0x10:x8}]");
+                Assert.Contains("hunk 1 offset", srr0);
+                Assert.Contains("Crash.cs:45", srr0);   // the store through the null reference, four instructions after the call
+                // A variable of .sbss: in the hunk of .sdata, after its bytes.
+                var sbss = Addr.MorphOsHunks(elf).Single(h => h.Section.Name == ".sbss");
+                var dos = elf.Symbols.Single(s => s.Name == "DOSBase");
+                Assert.Equal(sbss.Section.Index, dos.Section);
+                Assert.Contains("nearest symbol DOSBase + 0x0", Lookup(exe, target, image, $"[Hunk {sbss.Hunk} Offset 0x{sbss.Start + dos.Value:x8}]"));
+            }
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
     }

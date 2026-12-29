@@ -20,6 +20,34 @@ The minimum system is now an **Amiga 1200: 68020, AGA, 2 MB chip RAM, Kickstart 
 Not verified: clang `-Wall -Werror` (CI's), the new tests under the sanitizers, any emulator, os4, AROS, MorphOS and real hardware.
 - **Re-verified after review (2026-12-27, rebased on main, same machine):** `OptionalArgumentTests` (13 tests) pass, including the new event test (`Ev(c: 8)`, `Ev?.Invoke(c: 9)`, `Ev(b: 5)`, `Ev(b: 2, a: 1)`, side effects in source order, `Ev()`), which fails without the `EventRaise` change (`812 912 513 213 742 74 123`); the floating-point test now covers `float f = 2`, `double d = 3` and the literal `2f`. `dotnet test`: 1077 passed, 11 skipped, 1 failed (the same `NewIconsTests` case, no `python3`, exit 9009). Not verified: as above.
 
+## MorphOS: serial Trace, Trace.Where offsets and `esharp addr` (issue #213)
+
+All of this was run in the MorphOS 3.21 QEMU VM only (`esharp run --target morphos`); real MorphOS hardware: not verified.
+
+- **Trace.Line/Value/Write (verified):** they already went out through `RawPutChar` (the MorphOS runner work); docs/DEBUGGING.md
+  said otherwise and is fixed. `esharp run samples/trace --target morphos --trace --serial f` printed `trace sample done, sum 14` and
+  the nine trace lines (`trace start`, `square arg=1`, `sum=1`, ..., `negative: n=-42`, `trace end`) in the serial file, apart from
+  the program output (the runner keeps the program's `ES: ` lines and its return code marker out of what `--serial` writes).
+- **Trace.Where (verified):** on MorphOS it now prints `label: hunk N offset 0x…` from sysdebug.library's `SysDebugFindSeg`, the
+  numbers MorphOS's own exception report uses (`[Hunk 1 Offset 0x…]`). If the library does not open, the line gives the address.
+  The C is only in the C of a morphos build: the C of trace, crash, hello and cards for m68k, os4, aros and sdl (with and without
+  `--trace`) is byte for byte the same as before; for morphos only crash with `--trace` differs.
+- **MorphOS hunk numbers (found, verified for samples/crash):** a probe build that asked `SysDebugFindSeg` about a symbol of every
+  loaded section gave: the loaded sections in section-table order counted from 1 (`.text` 1, `.init` 2, `.ctdt` 4, `.rodata` 5,
+  `.ctors` 6, `.dtors` 7, `.data` 8, `.bss` 10), with `.sbss` in the hunk of `.sdata` (9), after its bytes. `esharp addr --target
+  morphos` uses that numbering for `hunk N offset X` and for the report's `[Hunk N Offset X]` (and lists each section's hunk).
+  Empty sections: not seen, left out (a guess).
+- **samples/crash (verified):** `esharp run samples/crash --target morphos --trace --serial f --args CRASH`: the trace has `main: hunk 1
+  offset 0x17f0`, `checksum: hunk 1 offset 0x11e0`, `divide: hunk 1 offset 0x18c4`, `poke: hunk 1 offset 0x18e8` (the `bl` of each
+  call in the disassembly); `esharp addr` maps them to Crash.cs 51, 27, 38 and 44. The zero divide does not trap. The write through
+  the null reference gives an exception report on the serial port (`Exception 3 <Illegal Data Access at 00000000 ...>`), whose
+  `SRR0[...] -> ESTEST:crash [Hunk 1 Offset 0x000018f8]` maps to Crash.cs:45 (`_box!.Value = value;`, Poke inlined into Main at 61),
+  the faulting `stw`. Then the program went on (`still running: nothing trapped`, return code 0), in all three runs; earlier notes
+  below said the program ended there, which these runs did not show. No requester on the screen (screenshot after SHOT: the plain screen).
+- **Tests:** `dotnet test` 1080 passed, 4 skipped, 0 failed; new: the MorphOS report lines parsed, the hunk numbering on the section table of the
+  crash build, the MorphOS Trace.Where C built with host gcc against a stand-in sysdebug.library, and (with the toolchain image) a
+  morphos build of samples/crash whose trace calls, faulting store, `.data` field and `.sbss` variable map through `esharp addr`.
+
 ## PowerPC: `[Interrupt]` vertical blank servers on AmigaOS 4 and MorphOS (issue #200)
 
 `[Interrupt]` methods and `Interrupts.AddVBlank` / `RemoveVBlank` were `ES0099` (and `AddVBlank` returned -1) on the PowerPC targets.
@@ -212,8 +240,8 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
 - **Crash on MorphOS (checked):** `run samples/crash --trace --serial f --args CRASH`: no trap was seen for the zero divide (the sample says PowerPC integer
   division by zero gives a result and has no fault; not checked further); the write through a null reference made MorphOS print an exception dump to the serial port
   ("Exception 3 ... Illegal Data Access at 00000000 ... Store is not allowed", the stack history with `ESTEST:crash [Hunk 1 Offset ...]`),
-  the shell's program ended, the run went on to the end of its time and the screen was the plain desktop. `esharp addr` for MorphOS was not tried
-  (Trace.Where prints "no code offset on this target yet").
+  the shell's program ended, the run went on to the end of its time and the screen was the plain desktop. (Since issue #213: Trace.Where
+  gives hunk and offset, `esharp addr` maps the report's lines, and the program was seen to go on after the store; see that section.)
 - **Tests:** `dotnet test` 1061 passed, 4 skipped, 0 failed (before the new tests); the new `MorphOsSampleTests` (sound channel per voice on morphos and aros but not m68k/os4, the chipcheck and timing skips only on morphos) 6 passed. For #199: `dotnet test` 1072 passed, 4 skipped, 0 failed (the runner test now also checks `-audiodev none,id=snd0` and
   `-M pegasos2,audiodev=snd0`; a new `MorphOsSampleTests` case checks that only the morphos C has the repeat buffer). The C of `sound` for
   m68k, os4, aros, aros-i386 and sdl is byte for byte the same as before the change.
@@ -1948,7 +1976,7 @@ Tried the debugger built into FS-UAE 3.2.35 (A1200, Kickstart 3.1, headless unde
 
 `Trace.Write/Line/Value` (src/ESharp.Platform/Trace.cs) write to the serial port through exec `RawIOInit`/`RawPutChar` (called by vector, LVO -504/-516: they are in no m68k NDK header; the C prelude has the stubs) and to standard error on the host. They are `[Conditional("TRACE")]`: the emitter drops such call statements, and what only they reach, unless the build has `--trace` or `--debug`. `esharp run --serial <file>` (headless) points FS-UAE's `serial_port` at a file and prints it after the run. `esharp addr <exe|dir> <hunk> <hex offset> --docker <image>` maps a hunk-0 offset to the C# file, line and C function using `<name>.o`, which every m68k build now also writes (the same C with `-g -c`, read with `m68k-amigaos-objdump --dwarf=decodedline`).
 Verified: 213 unit tests pass, including the trace sample on the host (stderr text), the C with and without `TRACE` (calls and `Trace` functions gone without it; the sample builds and runs with host gcc both ways), and `esharp addr` on a real m68k build in the docker image (addresses of `Square` and `Main` from the exe's symbols map to lines in those functions, and the first statement of Main to its line). Run in FS-UAE (A1200, Kickstart 3.1 40.069, `--serial`): the nine trace lines arrive in the file in order, and `samples/trace` without `--trace` writes nothing and its exe is 1 KB smaller. Run on hosted AROS (20261106 nightly, x86-64): the nine lines reach the bootstrap output (`aros-hosted.sh trace --log`). A deliberate zero divide on KS 3.1 gives the "Software Failure ... error #80000005" requester with no PC, so no address was taken from a real crash.
-Not verified: real hardware (serial cable, baud rate; the vectors are as I know them from the exec autodocs/fd layout, and they work in FS-UAE with the real 3.1 ROM and on AROS), a hunk offset from a real crash (needs SegTracker/Enforcer, not tried), `esharp addr` for optimised code on a statement boundary, MorphOS (the trace compiles to a no-op stub there; os4 now uses `DebugPrintF`, see "AmigaOS 4.1 VM runs"). The platform/runtime code has no `#line`, so an address in it is reported as runtime code without a source line. (AROS, os4 and any hunk layout: see the issue #126 section.)
+Not verified: real hardware (serial cable, baud rate; the vectors are as I know them from the exec autodocs/fd layout, and they work in FS-UAE with the real 3.1 ROM and on AROS), a hunk offset from a real crash (needs SegTracker/Enforcer, not tried), `esharp addr` for optimised code on a statement boundary, MorphOS real hardware (in the VM the trace uses `RawPutChar` and Trace.Where gives hunk and offset, see the issue #213 section; os4 now uses `DebugPrintF`, see "AmigaOS 4.1 VM runs"). The platform/runtime code has no `#line`, so an address in it is reported as runtime code without a source line. (AROS, os4 and any hunk layout: see the issue #126 section.)
 
 ## GadTools windows (samples/gui, issue #19, first milestone)
 
@@ -2582,20 +2610,31 @@ Screenshot: [images/phase4-cards-a1200.png](images/phase4-cards-a1200.png) (Kick
 
 ## Next
 
-Open work as of 2026-11-14 (the GitHub issues are the live list; the v1 tracker is #6 and the v2 epic is #5):
+Open work as of 2026-12-29. The GitHub issues are the live list (the v1 tracker is #6, the v2 epic is #5); this section says what each open item waits for and does not record decisions that the issues do not.
 
-- **Real hardware (#7):** nothing has run on a real Amiga yet. The hardware test pack (`tools/hwpack`) is ready and refreshed for the current samples (the THEA1200 is due on 15 December 2026); reports from an original A1200, an accelerated A1200 or an FPGA machine are the most valuable thing anyone can add. PowerPC real hardware is also not done; MorphOS runs in a QEMU `pegasos2` VM since #182 (see "MorphOS runner").
-- **Debugging (#14, done for v1):** the host build can be stepped through under .NET (VS Code). On the Amiga: serial `Trace`, `Trace.Where` and `esharp addr` (any m68k hunk layout, AROS, os4; #128), and the FS-UAE debugger as a manual recipe (docs/DEBUGGING.md). Source stepping on the Amiga is not planned (it would need a UAE fork). Open: a crash address from real hardware (with #7) and small `esharp addr` follow-ups (#129).
-- **Windows (#11):** CI now runs a `windows` job (windows-latest, PR head): `dotnet test` (439 passed, 2 skipped, 0 failed; the runner has a MinGW gcc, so the generated-C tests run there and only the Docker/VM/SDK-dependent tests skip), emit-only builds of `samples/hello` and `samples/cards`, `esharp test samples/linq`, a clean `git status` afterwards, and a package round trip against the PR's own packages (`dotnet pack`, install the tool from the folder into a tool path, a nuget.config with the local feed, version and PackageReference checked, NU1603 fails the step, `esharp new`, `dotnet run`, `esharp test`, `esharp build --emit-only`). A `.gitattributes` keeps the working tree LF (the runner has `core.autocrlf=true`), and the native test output is read CRLF-tolerant. Still needs a person on a real Windows machine: Docker Desktop with `--docker` builds, FS-UAE for Windows, VS Code, and Windows with a different (or no) C compiler. `tools/aros-hosted` is Linux-only. macOS was checked, see "VS Code support".
-- **Bindings (#19, #40):** GadTools wrappers (v1), the BOOPSI core with hooks (#40 part 1, see "BOOPSI core and hooks") and the MUI wrappers on it (#40 part 2, see "MUI wrappers") are done. MUI custom classes (#93, see "MUI custom classes") are done too. Open: ReAction (last, if at all).
-- **Display design (not implemented):** [design/DISPLAY.md](design/DISPLAY.md) proposes logical coordinates with an integer scale, mode choice that follows the Workbench's monitor family (MODE option, asl screen-mode requester), 256 colours with a shared palette, a gradient pen (copper on AGA), window mode on the Workbench and multi-scale art. Nothing in it is built or verified yet; it waits for the maintainer's approval.
-- **v2:** AROS i386 (#4: toolchain, target and hosted runs done, see "AROS i386"; the MUI crashes on hosted i386 were an AROS bug, worked around (#105); open: native pc-i386), E# library source packages on NuGet (#31: parts 1 to 4 done, see "E# library packages, part 1", "part 2: assets in packages", "part 3: C files and headers in packages" and "part 4: classes derived from package classes"; the `AmigaESharp.*` id prefix is reserved on nuget.org for the maintainer's account since 2026-11-24, so #31 is done; the library project template `esharp new --library` is done, see "Library project template"; the later pieces from its proposal are in #154: precompiled per-target binaries are done, see "Precompiled per-target libraries in E# packages"; the `.library` for m68k, AROS x86-64 and i386, AmigaOS 4 and MorphOS is done, with per-opener data on sdl, see "Amiga shared libraries from E#" and "MorphOS shared libraries"), user classes deriving from platform classes (#42: done for `GtWindow`, see "Classes derived from platform classes"). Capturing lambdas stored in fields and events (#41): done (PR #83), see "Heap closures and events".
-- **Local toolchains (#122):** part 1 done (configuration, `esharp doctor`, VS Code tasks, a local m68k build in CI; see
-  "Local toolchains, part 1"). Open: macOS and Windows by hand, and whether os4, morphos and AROS get a local route
-  ([design/TOOLCHAINS.md](design/TOOLCHAINS.md) has the options; the maintainer picks).
-- Smaller follow-ups: MorphOS `Text` (diskfont and topaz fonts) draws nothing in the VM (see "MorphOS: drawing on the screen in the VM"); OS4 sound on real hardware; the chip budget report only covers constant sizes ([MEMORY.md](MEMORY.md)).
+**Waiting on hardware or a person with a machine**
+- **Real hardware (#7, #100):** nothing has run on a real Amiga yet. The hardware test pack (`tools/hwpack`) is ready and was run complete in FS-UAE. #7 says the THEA1200 was due on 15 December 2026; no run on it is recorded here or in the issue, so it is still "not verified". #7 also holds the follow-up to take a crash address from a real machine and check that `esharp addr` maps it (samples/crash with `--args CRASH`). #100 asks anyone with an original, accelerated or FPGA A1200 to run the pack and report. PowerPC real hardware (AmigaOS 4, MorphOS) and native AROS PCs are not done either.
+- **Windows (#11):** CI has a `windows` job (build, tests with a MinGW gcc, emit-only builds, a package round trip). The issue still waits for a person on a real Windows machine to follow its test steps and try Docker Desktop, FS-UAE for Windows and VS Code. `tools/aros-hosted` is Linux-only. macOS was checked, see "VS Code support".
+- **Local toolchains, part 2 (#122):** part 1 is done (configuration, `esharp doctor`, `--toolchain`, a local m68k build in CI; see "Local toolchains, part 1"). The maintainer's decision recorded in #122 (2026-11-21, following [design/TOOLCHAINS.md](design/TOOLCHAINS.md)): Docker stays the default; local m68k on Linux by copying the toolchain out of the pinned image (done); local m68k on macOS and Windows with AmigaPorts `m68k-amigaos-gcc`, documented and then verified by hand on real machines (waits for those machines); os4, morphos, aros and aros-i386 stay Docker-only for now; the NDK 3.2 and OS4 SDK link library terms are to be settled separately.
+- **Desktop releases from sdl (#156):** open, nothing built. A Windows `.exe` needs a Windows machine to verify (#11), a macOS `.app` needs a Mac; the Linux archive is close. The command name (`esharp publish ...`) is "to settle" in the issue.
 
-Done and no longer "next": the emulator side of the phase 1 gate (AROS replacement and Kickstart 3.1; 2.04 was also run, historically), the NuGet packages (on nuget.org since 0.1.1), the card demo and rummy, os4 runs in the VM, morphos runs in its VM (#182), the `sdl` target, hosted AROS runs, double buffering.
+**PowerPC targets**
+- **MorphOS (#182):** steps 1 to 4 are done: the VM install, the runner (`esharp run/test --target morphos`, see "MorphOS runner"), the samples ("MorphOS: the remaining samples in the VM"), drawing, text and fonts (#189, #197, #209), sound (#199), `[Interrupt]` servers (#200, also on AmigaOS 4), `Requester.Show` and its text on the Workbench screen (#201, #206), frame pacing (#203) and the `.library` ("MorphOS shared libraries"). The issue stays open for what the sections list as not run: the asl file requester of `samples/asl`, a Workbench start by double-click, precompiled package binaries on MorphOS, a slider drag in boopsi, `remove-hook`, other tablet stretches, a local `ppc-morphos-gcc`, and real MorphOS hardware. It runs in a QEMU `pegasos2` VM only.
+- **MorphOS crashes and trace (#213, done in PR #215):** serial `Trace.Line`/`Value`, `Trace.Where` with a hunk and offset that `esharp addr --target morphos` maps to the C# line, and the MorphOS exception report for `samples/crash` mapped the same way; verified in the MorphOS VM only (see docs/DEBUGGING.md). Open: real MorphOS hardware.
+- **AmigaOS 4.1 (VM, wave 7):** runs in the QEMU pegasos2 VM; no open issue. OS4 sound on real hardware is not verified.
+- **ARiAOS4 (#212):** a watch item. Its images are not public yet (the project's own claim, not verified by us); nothing to do until they are, then the os4 sample tests on it and a look at an ARM target if an SDK and toolchain appear (an ARM target needs the maintainer's decision).
+
+**Done for now (no open issue): AROS and sdl**
+- Hosted AROS x86-64 and i386 run the samples through `esharp test --target aros|aros-i386` and `tools/aros-hosted`; the `sdl` target runs headless and under Xvfb. Open there: native AROS PCs and a PC VM (not run), and macOS and Windows for sdl (#156, #11).
+- **v2 (#5):** RTG on a real card is not tried.
+
+**Small open issues**
+- **Emitter gaps reported as ES0099 (#96, #97, #98):** `string.LastIndexOf` with a start index (#96), `==` and `!=` on tuples (#97), `??` and `??=` on nullable value types (#98). Also open: #88 (a call that leaves out an optional argument emits C that gcc rejects).
+- **Sample (#99):** a small clock window (`samples/clock`).
+- **Display design (not implemented):** [design/DISPLAY.md](design/DISPLAY.md) proposes logical coordinates with an integer scale, mode choice that follows the Workbench's monitor family, 256 colours with a shared palette, a gradient pen, window mode and multi-scale art. Nothing in it is built or verified; it waits for the maintainer's approval.
+- **Smaller follow-ups:** ReAction bindings (last, if at all); the chip budget report only covers constant sizes ([MEMORY.md](MEMORY.md)); source stepping on the Amiga is not planned (it would need a UAE fork).
+
+Done and no longer "next": the emulator side of the phase 1 gate (AROS replacement and Kickstart 3.1), the NuGet packages (on nuget.org since 0.1.1) and E# library packages (#31, with `esharp new --library`, precompiled binaries and the `.library` for m68k, AROS x86-64 and i386, AmigaOS 4 and MorphOS, #154), the card demo and rummy, BOOPSI, MUI and MUI custom classes (#40, #93), heap closures (#41), classes derived from platform classes (#42), os4 runs in the VM, morphos runs in its VM (#182), the `sdl` target, hosted AROS (x86-64 and i386), double buffering, local toolchains part 1 (#122).
 
 ## AmigaOS 4.1 VM runs (wave 7: `esharp run/test --target os4`)
 
