@@ -125,7 +125,7 @@ CPU and OS are separate axes. What is verified, as of [docs/STATUS.md](docs/STAT
 | `os4` | AmigaOS 4.1 PowerPC | yes | yes, in a QEMU pegasos2 VM you provide ([tools/os4vm](tools/os4vm/README.md)) | not verified |
 | `morphos` | MorphOS PowerPC | yes | yes, in a QEMU pegasos2 VM you provide ([tools/morphosvm](tools/morphosvm/README.md)); a few paths not run, see STATUS | not verified |
 | `aros` | AROS x86-64 | yes | yes, hosted AROS in a Docker image | not verified (not run on native PCs) |
-| `aros-i386` | AROS i386 | yes | yes, hosted i386 AROS (the `mui` sample crashes there) | not verified (not run on native PCs or in a PC VM) |
+| `aros-i386` | AROS i386 | yes | yes, hosted i386 AROS | not verified (not run on native PCs or in a PC VM) |
 | `sdl` | Linux x86-64 desktop through SDL 3 | yes | yes, headless and under Xvfb | macOS and Windows not verified |
 
 The Amiga-only APIs (GadTools, BOOPSI, MUI, `Asl`, fonts) do not exist on `sdl` (error ES0102); the joystick (SDL game pads), a simple message box (`Requester`), a file requester (`FileRequester`) and IFF work on every target. FS-UAE cannot
