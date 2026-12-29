@@ -1005,8 +1005,13 @@ tools/aros-hosted/aros-hosted.sh cards --docker esharp-aros-hosted --shot shot.p
 - `--input` scripts: `click X,Y;key 9;key 50+38` with display pixels and X11 key codes (`+` holds keys; needs libXtst),
   `rel DX,DY` moves, `press` clicks where the pointer is, `down`/`up` hold and release (a drag). On `os4` the QEMU monitor sends
   the input and `key N` is an Amiga raw code; on `morphos` QMP sends it to a USB tablet (`click X,Y` goes straight to the pixel;
-  `key N` is an Amiga raw code; start with `screen W,H` when the program has its own screen smaller than the display);
-  on `sdl` the program replays the script itself, with X,Y in its own screen pixels.
+  `key N` is an Amiga raw code; start with `screen W,H` when the program has its own screen smaller than the display; `dbl X,Y`
+  double-clicks and `sleep S` waits S seconds); on `sdl` the program replays the script itself, with X,Y in its own screen pixels.
+- MorphOS only: `--files <dir>` puts the folder on the VM's CD and copies its files into `RAM:` before the program starts (for
+  example `samples/asl`'s `RAM:asl-open`); `--desktop` does not start the program at all: the boot goes on to Ambient with the
+  program and its icon on the `ESTEST` CD, and the `--input` script (sent before Ambient is up, so it starts with a `sleep`)
+  starts it by double-click, as Workbench would; the run ends after the input and the `--screenshot`, and the program's own
+  output is not read (a Workbench start has none).
 - `--serial <file>` with `--trace` collects the Amiga serial port (`Trace`, `Trace.Where`); `esharp addr` maps a crash address or a
   `Trace.Where` line back to C# (see [Debugging](#debugging)).
 - Runs are unattended; `--timeout <sec>` (default 120) is the limit, and AROS needs about 20 s to boot.

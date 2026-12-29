@@ -88,6 +88,10 @@ Run options (build options also apply; run is m68k, os4, morphos or sdl):
   --fsuae <path>    FS-UAE executable (or set ESHARP_FSUAE)
   --screenshot <png> Headless only: when the program prints SHOT, save the emulator screen to a PNG (needs xwd)
   --serial <file>   Headless only: write the program's serial output (Trace) to this file, and print it after the run
+  --files <dir>     morphos only: the folder's files are copied into RAM: before the program starts (samples/asl's RAM:asl-open)
+  --desktop         morphos only: the program is not started; the boot goes on to Ambient with the program and its icon on
+                    the ESTEST CD, and the --input script (after SHOT, which comes before Ambient: start it with a sleep)
+                    starts it by double-click; the run ends after the input and the --screenshot (no output is read)
   --args <line>     Arguments for the program (Args.Count, Args.Get, Args.Value): ""SEED 42 AUTO"" (run: m68k, sdl, os4, morphos; test: the host and the target)
   --input <script>  Headless only: after SHOT send mouse/keyboard input to the emulator (before the screenshot):
                     ""click X,Y;key 9;key 50+38"" with display pixels and X11 key codes, + holds keys (needs libXtst);
@@ -95,7 +99,7 @@ Run options (build options also apply; run is m68k, os4, morphos or sdl):
                     os4: the QEMU monitor sends it: click X,Y moves the pointer to X,Y of the screen (from the top-left
                     corner), rel DX,DY moves it, down/up hold and release, and key N takes an AMIGA RAW key code (Esc is 69, 96+32 is Shift+A)
                     morphos: QMP sends it to a USB tablet: click X,Y goes straight to pixel X,Y of the display, rel, down, up
-                    and key N (an Amiga raw key code) as for os4
+                    and key N (an Amiga raw key code) as for os4; also dbl X,Y (a double-click) and sleep S (S seconds)
                     sdl: the same script is replayed by the program itself after SHOT, with X,Y in the program's
                     screen pixels; the screenshot is the program's own frame (both also work without --headless)
 
@@ -843,7 +847,7 @@ Targets:
         }
     }
 
-    private static int Run(string[] args)
+    internal static int Run(string[] args)
     {
         bool headless = false;
         int timeout = 120;
@@ -855,12 +859,16 @@ Targets:
         string? serial = null;
         string? programArgs = null;
         string? muiOption = null, workbenchOption = null;
+        string? filesOption = null;
+        bool desktop = false;
         var buildArgs = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
                 case "--headless": headless = true; break;
+                case "--files" when i + 1 < args.Length: filesOption = args[++i]; break;
+                case "--desktop": desktop = true; break;
                 case "--mui" when i + 1 < args.Length: muiOption = args[++i]; break;
                 case "--workbench" when i + 1 < args.Length: workbenchOption = args[++i]; break;
                 case "--args" when i + 1 < args.Length: programArgs = args[++i]; break;
@@ -879,6 +887,8 @@ Targets:
         var targetName = targetIndex >= 0 && targetIndex + 1 < buildArgs.Count ? buildArgs[targetIndex + 1] : "m68k";
         if (buildArgs.Contains("--emit-only")) return Fail("--emit-only cannot be combined with run");
         if ((muiOption ?? workbenchOption) != null && targetName != "m68k") return Fail(MuiTargetError(targetName));
+        if ((filesOption != null || desktop) && !string.Equals(targetName, "morphos", StringComparison.OrdinalIgnoreCase))
+            return Fail($"{(filesOption != null ? "--files" : "--desktop")} is for --target morphos only (hosted AROS: tools/aros-hosted/aros-hosted.sh --files, --wanderer)");
         if (string.Equals(targetName, "sdl", StringComparison.OrdinalIgnoreCase))
         {
             var sdlRc = Build(buildArgs.ToArray(), out var sdlExe);
@@ -901,7 +911,8 @@ Targets:
             if (Os4Vm.ProgramArgsError(programArgs) is { } mosArgsError) return Fail(mosArgsError);
             var mosRc = Build(buildArgs.ToArray(), out var mosExe);
             if (mosRc != 0 || mosExe == null) return mosRc;
-            var (exit, _) = MorphOsVm.Run(mosExe, TimeSpan.FromSeconds(timeout), DockerImage(buildArgs, Targets.MorphOs), screenshot, serial, input: input, programArgs: programArgs, localCc: LastLocalCompiler);
+            var (exit, _) = MorphOsVm.Run(mosExe, TimeSpan.FromSeconds(timeout), DockerImage(buildArgs, Targets.MorphOs), screenshot, serial, input: input, programArgs: programArgs, localCc: LastLocalCompiler,
+                files: filesOption == null ? null : Path.GetFullPath(filesOption), desktop: desktop);
             return exit;
         }
         if (targetName != "m68k")
