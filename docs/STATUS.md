@@ -3218,3 +3218,11 @@ so those paths are unchanged. The platform's own internal use is not affected. T
 
 - Tests (`LibraryInternalTests`): a direct call of `Cast.ObjectToPtr`, a call from a class in `namespace ESharp.Platform`, an internal type (`DosLib`, m68k), the
   library's own internal use and the public surface (accepted), a program member with the same name as a library internal (accepted).
+
+## sdl: no unused es_new when an E# library is compiled in (issue #217)
+
+On `--target sdl` a program that compiles in an E# shared library got a static `es_new` (the one that links each object into its opener's list) even when nothing made an object, and `gcc -Wall -Werror` stopped on "defined but not used". The function now carries `__attribute__((unused))`, as the other opener helpers already do (`src/ESharp.Compiler/CEmitter.Openers.cs`).
+
+- Verified: `AmigaLibraryTests.On_sdl_a_library_without_objects_builds_with_no_unused_function_warning` (a library with a static int and one function, opened twice, each opener with its own value, run with host gcc) fails before the fix with the unused-function error and passes after; the verbatim-names test no longer needs its `Bag` allocation. `dotnet test`: 1097 passed, 4 skipped.
+- Verified: `build --emit-only` of every sample except samples/packages (and samples/shared, which is a library folder) for m68k, os4, morphos, aros and sdl: 246 generated C files, byte for byte the same as main except `amigalibdemo.sdl.c`, whose only difference is the attribute on `es_new`. Samples that use Amiga-only classes do not build on sdl (ES0102), as before.
+- Not verified: Amiga, os4, morphos and aros runs (the generated C for those targets is unchanged).
