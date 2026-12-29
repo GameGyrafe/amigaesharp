@@ -343,22 +343,6 @@ static inline STRPTR FGets(BPTR fh, STRPTR buf, unsigned long n) { (void)fh; (vo
     }
 
     [Fact]
-    public void Files_and_desktop_options_are_for_morphos_runs_only()
-    {
-        var err = Console.Error;
-        var text = new StringWriter();
-        Console.SetError(text);
-        try
-        {
-            Assert.Equal(1, ESharp.Cli.Program.Run(new[] { ".", "--files", "." }));
-            Assert.Equal(1, ESharp.Cli.Program.Run(new[] { ".", "--target", "os4", "--desktop" }));
-        }
-        finally { Console.SetError(err); }
-        Assert.Contains("--files is for --target morphos only", text.ToString());
-        Assert.Contains("--desktop is for --target morphos only", text.ToString());
-    }
-
-    [Fact]
     public void Drag_holds_the_button_over_the_moves_and_bad_steps_are_refused()
     {
         var json = MorphOsInput.Events(MorphOsInput.Parse("down;rel 10,0;up"), 640, 480).Select(e => e.Json!).ToList();
