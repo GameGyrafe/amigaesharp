@@ -123,7 +123,7 @@ CPU and OS are separate axes. What is verified, as of [docs/STATUS.md](docs/STAT
 |---|---|---|---|---|
 | `m68k` (default) | AmigaOS 3.x, A1200 / Kickstart 3.1 | yes | yes, FS-UAE (Kickstart 3.1 on `--model A1200`) | not verified |
 | `os4` | AmigaOS 4.1 PowerPC | yes | yes, in a QEMU pegasos2 VM you provide ([tools/os4vm](tools/os4vm/README.md)) | not verified |
-| `morphos` | MorphOS PowerPC | the hello sample builds; some larger samples (gui, asl, cards) did not compile at the last check | not run | not verified |
+| `morphos` | MorphOS PowerPC | yes | yes, in a QEMU pegasos2 VM you provide ([tools/morphosvm](tools/morphosvm/README.md)); a few paths not run, see STATUS | not verified |
 | `aros` | AROS x86-64 | yes | yes, hosted AROS in a Docker image | not verified (not run on native PCs) |
 | `aros-i386` | AROS i386 | yes | yes, hosted i386 AROS (the `mui` sample crashes there) | not verified (not run on native PCs or in a PC VM) |
 | `sdl` | Linux x86-64 desktop through SDL 3 | yes | yes, headless and under Xvfb | macOS and Windows not verified |
@@ -139,9 +139,9 @@ Early, and honest about it. Details and dates are in [docs/STATUS.md](docs/STATU
 
 - **Works and is tested:** the compiler, the platform layer and about forty samples, with unit tests that run the generated C with a
   host gcc, on Linux and on Windows in CI.
-- **Verified in emulators and VMs:** classic 68k in FS-UAE (A1200, Kickstart 3.1), AmigaOS 4.1 in QEMU, hosted AROS (x86-64 and
-  i386), and the `sdl` target.
-- **Not verified:** any real Amiga hardware, MorphOS runs, AROS on native PCs, RTG on a real card, Windows beyond CI (no Docker or
+- **Verified in emulators and VMs:** classic 68k in FS-UAE (A1200, Kickstart 3.1), AmigaOS 4.1 and MorphOS 3.21 in QEMU, hosted AROS
+  (x86-64 and i386), and the `sdl` target.
+- **Not verified:** any real Amiga hardware (PowerPC included), a few MorphOS paths (listed in STATUS.md), AROS on native PCs, RTG on a real card, Windows beyond CI (no Docker or
   FS-UAE there), and the SDL target on macOS and Windows.
 - **Known gaps:** the emitter reports `ES0099` for what it cannot do yet (a list is in STATUS.md, "Known limits of the emitter"); user
   classes may derive from platform or package classes only when those are marked `[Extensible]` (`GtWindow`, a package's own); there is no garbage
