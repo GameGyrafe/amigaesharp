@@ -20,6 +20,53 @@ The minimum system is now an **Amiga 1200: 68020, AGA, 2 MB chip RAM, Kickstart 
 - **Re-verified after review (2026-12-27, rebased on main, same machine):** `OptionalArgumentTests` (13 tests) pass, including the new event test (`Ev(c: 8)`, `Ev?.Invoke(c: 9)`, `Ev(b: 5)`, `Ev(b: 2, a: 1)`, side effects in source order, `Ev()`), which fails without the `EventRaise` change (`812 912 513 213 742 74 123`); the floating-point test now covers `float f = 2`, `double d = 3` and the literal `2f`. `dotnet test`: 1077 passed, 11 skipped, 1 failed (the same `NewIconsTests` case, no `python3`, exit 9009). Not verified: as above.
 - **Verbatim names (`@class`, follow-up to #187, 2026-12-29):** a named argument with a verbatim name (`F(@class: 1)`, `Ev(@class: 9, a: 1)`) threw `IndexOutOfRangeException` in the compiler, and a parameter or local named `@class` was written into the C with its `@` (a gcc error). Both came from reading a name as its source text (`Identifier.Text`, with the `@`) instead of its value (`Identifier.ValueText`); the compiler and the analyzer now use the value everywhere, and so does the type list of an E# shared library's `[LibraryBinding]` (namespace parts too) and the sdl emitter that matches statics against it (`OpenerOf` built `@event.@class` with `ToDisplayString`, the list said `Lib.@class` before and would have said `event.class`). The two differ only for verbatim and escaped names, and no sample or library source uses one, and the generated m68k C (`build --emit-only`, the 51 sample programs, not `samples/packages`) is byte for byte the same as on main. Verified: `OptionalArgumentTests.Named_arguments_with_verbatim_names_find_their_parameters` runs the C with host gcc (`16 32 19`), and fails without the change; `Verbatim_and_escaped_names_reach_the_C_by_value` (initializer fields, a `\u0061bc` local, `out var @do`, `is var @class`, `foreach (var @int ...)`, host gcc); `AmigaLibraryTests.On_sdl_a_library_type_with_verbatim_names_keeps_its_statics_per_opener` (a library type `@event.@class` on sdl: each opener has its own static, host gcc `5 2`; fails without the list change); `dotnet test` on Linux: 1096 passed, 4 skipped. Not verified: any emulator or VM (the samples' C is the same).
 
+## MorphOS: the last sample runs in the VM: asl, wbstart, precompiled packages, boopsi drag (issue #182)
+
+All of this was run in the MorphOS 3.21 QEMU pegasos2 VM only (the maintainer's VM, `ESHARP_MORPHOS_VM=<vm dir>`,
+`--docker esharp-amiga-toolchain`, 2026-12-29); real MorphOS hardware: not verified. The four items the step 3 section below
+listed as not run now run. No E# bug showed up; the only code change is in the morphos runner (two options and two input steps).
+
+- **Runner: `esharp run --target morphos --files <dir>` and `--desktop` (new, morphos only; other targets refuse them).**
+  `--files` puts the folder on the CD as `ESTEST:Files` and `autorun` copies it into `RAM:` (`Copy ESTEST:Files/#? RAM: ALL QUIET`)
+  before the program. `--desktop` does not start the program: `autorun` writes the start marker and a `SHOT` line and returns,
+  the Startup-Sequence goes on to `LoadWB`, and Ambient shows the `ESTEST` CD on its desktop; the `--input` script, sent after
+  that `SHOT`, waits for Ambient and starts the program from its icon; the run ends after the input and the screenshot (no output
+  is read: a Workbench start has none). The input script has two new steps for morphos: `dbl X,Y` (a double-click: two clicks
+  180 ms apart) and `sleep S`. Without the new options the `autorun` script is the same text as before (a unit test compares it).
+  tools/morphosvm/README.md and docs/GUIDE.md describe them.
+- **samples/asl (verified):** `run samples/asl --target morphos --files <dir with a file asl-open>`: the file requester opens on
+  the sample's 640x256 2-plane screen (in the corner of a 640x480 mode). Its frames and gadgets are drawn, but no text at all
+  (title, labels, buttons, list entries; read at `--step 1`): the same thing as `Text` on a program's screen in this VM (issue
+  #197, the emulated card); asl's own drawing, not E#'s, so nothing in E# changes it, and the positions were found by trying,
+  with `sleep` steps between the tries. After 12 pairs of small moves, `screen 640,256;click 300,247` (the File field), the keys
+  32,33,40,11,24,25,18,54 (`asl-open`) and `click 200,235` (OK) printed "result: picked RAM:asl-open" and "ok the requester
+  returned" (4 ok, the 3 before SHOT and that one; 0 FAIL); the same with `click 440,235` (Cancel) printed "result: cancelled".
+  OK with an empty File field also prints "result: cancelled": `Asl.PickFile` returns null when no file name was given (as
+  documented). Without `--files` the sample stops before the requester, as before (3 ok).
+- **wbstart, a Workbench start by double-click (verified):** `run samples/wbstart --target morphos --desktop --input "sleep 40;dbl
+  200,70;sleep 6;dbl 250,220;sleep 8" --screenshot shot.png`. A shot after `sleep 40` shows Ambient with the icons MorphOS,
+  Trashcan, ESTEST, Work and Ram Disk along the top (labels read at `--step 1`); a double-click on the ESTEST icon opened its
+  drawer with one icon (the program's, the E# icon; Ambient shows only files with a `.info`), and a double-click on that started
+  it: the window shows "Arguments 2", "SEED 42", "AUTO yes" and "Stack (not read)", so the arguments are the icon's tool types
+  (WbStart.csproj, `SEED=42;AUTO`), as on the other targets. The program was not closed (the run ends with the screenshot).
+- **Precompiled packages (verified):** Tween and Checksum packed with their binaries for all six targets into a local folder feed
+  (`dotnet pack ... "-p:EsCommand=dotnet run --project $PWD/src/ESharp.Cli --"`, `NUGET_PACKAGES` an empty folder, never
+  published), TweenDemo restored from it; `esharp test samples/packages/TweenDemo --target morphos`: "Package
+  ESharpSample.Checksum 1.0.0: linked from its precompiled morphos binary (2 object(s)); its sources are not compiled" and
+  "Package ESharpSample.Tween 1.0.0: linked from its precompiled morphos binary (1 object(s), 2 generic copies)", host 22 ok,
+  MorphOS 22 ok, 0 FAIL, return code 0, "Host and MorphOS agree on every check". `run --screenshot`: the ball sprite at five
+  points along the arc and the grey bar at the bottom on the 320x200 screen with "TWEEN + PACKAGE ART" in it (read at `--step 1`).
+- **boopsi slider drag (verified):** `run samples/boopsi --target morphos --args WAIT --input "<12 pairs of small
+  moves>click 67,69;rel 81,24;down;rel -40,0;rel -40,0;up;click 200,120;key 64;key 1;key 2;key 10;key 10;key 68;click 51,42"`:
+  the knob (at 45 of 100, x 138 to 158 at y 90 to 97 in the window) was held and moved 80 pixels left: "slider at 35", "at 25",
+  "at 15", "at 5", "slider released", then "events: 1 click(s), 4 slider update(s), last position 5, 1 Return(s), 6 key(s)",
+  "text accepted: Amiga 1200", "ok the slider's moves arrived and match its position", boopsi: all ok. A shot of the same run
+  without the close shows the knob at the left end of the slider.
+- **Tests:** `MorphOsVmTests`: the `autorun` text without options, `--files` (the copy before the program, the folder copy),
+  `--desktop` (no program line, the `SHOT` line the host reads), `dbl` and `sleep`, and the two options refused for other targets.
+  Generated C: no file under src/ESharp.Compiler, src/ESharp.Runtime or src/ESharp.Platform changed, so the C of every target is
+  the same as before. `dotnet test`: 1101 passed, 4 skipped, 0 failed.
+
 ## MorphOS: serial Trace, Trace.Where offsets and `esharp addr` (issue #213)
 
 All of this was run in the MorphOS 3.21 QEMU VM only (`esharp run --target morphos`); real MorphOS hardware: not verified.
@@ -171,8 +218,8 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
 | --- | --- | --- | --- |
 | aga | 6 ok | 6 ok, rc 0 | agree ("AGA chipset": the 8-bitplane screen, 256 colours, pixels and pen 255 pass) |
 | assets | 17 ok | 17 ok, rc 0 | agree (after the sound fix below; before: 16 ok, 1 FAIL; re-run after the #199 changes: 17 ok) |
-| asl | 4 ok | 3 ok, rc 0 | the file requester part is not run: it needs `RAM:asl-open` to exist, which the runner cannot create (host-only difference "the requester returned") |
-| boopsi | 37 ok | 37 ok, rc 0 | agree; `run --args WAIT` (issue #209, window text drawn: title, "Hello", "Quit" and the edit field's text read at `--step 1`): `click 67,69` (button), `click 230,93` (slider page), `click 200,120` and keys 64,1,2,10,10,68 (Amiga raw codes), `click 51,42` (close gadget) printed "1 click(s), 1 slider update(s), last position 55, 1 Return(s), 6 key(s) in the edit hook", "text accepted: Amiga 1200", boopsi: all ok; the m68k run (FS-UAE) with the m68k input gives the same kinds of events (button, slider, release, many slider updates for the drag)|
+| asl | 4 ok | 3 ok, rc 0 | without `RAM:asl-open` the file requester part is not run (host-only difference "the requester returned"); with `run --files` (2026-12-29, the section above) the requester opens and OK picks `RAM:asl-open`, Cancel cancels (4 ok) |
+| boopsi | 37 ok | 37 ok, rc 0 | agree; `run --args WAIT` (issue #209, window text drawn: title, "Hello", "Quit" and the edit field's text read at `--step 1`): `click 67,69` (button), `click 230,93` (slider page), `click 200,120` and keys 64,1,2,10,10,68 (Amiga raw codes), `click 51,42` (close gadget) printed "1 click(s), 1 slider update(s), last position 55, 1 Return(s), 6 key(s) in the edit hook", "text accepted: Amiga 1200", boopsi: all ok; the m68k run (FS-UAE) with the m68k input gives the same kinds of events (button, slider, release, many slider updates for the drag); a drag with `down`/`up` on the knob (2026-12-29, the section above): slider at 35, 25, 15, 5, released, all ok |
 | chipcheck | 6 ok | 6 ok, rc 0 | agree after a MorphOS skip (below; before: 2 ok, 4 FAIL) |
 | controls | 12 ok | 12 ok, rc 0 | agree after a MorphOS note (below; before: 1 FAIL) |
 | crash | 1 ok | 1 ok, rc 0 | agree; `run --trace --serial f --args CRASH`: see below |
@@ -189,11 +236,11 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
 | sound | 21 ok | 21 ok, rc 0 | agree after the channel fix, the runner's `-audiodev none` and the MorphOS repeat buffer (below, issue #199; before: 18 ok, 3 FAIL, then 20 ok, 1 FAIL) |
 | timing | 10 ok | 10 ok, rc 0 | agree since issue #203 (frames paced to a grid of frame ends, below): 50 WaitVBlank calls took 1028, 1018 and 1024 ms in three runs, ten frames owed 9 steps; before: 8 ok, 2 skipped (and before that 1 FAIL) |
 | guiclass | 9 ok | 8 ok | the one check the target lacks is the host-only "OnClicked twice and OnChanged once" (the host script clicks twice and changes a field; the target run is one Hello click and the close, so it has the `#if AMIGA` reply and close checks only); `run --input "click 206,93;click 52,40"` (as for gui): Hello clicked, `OnClicked`, close, "reply: Hello, Amiga!" |
-| packages/TweenDemo | 22 ok | 22 ok, rc 0 | agree; sources only (a scratch feed, `EsPrecompile=false`) |
+| packages/TweenDemo | 22 ok | 22 ok, rc 0 | agree; sources only (a scratch feed, `EsPrecompile=false`); with the precompiled morphos binaries of Tween and Checksum (2026-12-29, the section above) 22 ok both, they agree |
 | packages/CounterDemo | 9 ok | 9 ok, rc 0 | agree |
 | requester | 2 ok | 3 ok | the run counts one more than the test: `--args SCREEN` adds the check "game screen opens" (without it host and target both give 2: button counts, the chosen button); with `--args "SCREEN ANSWER=n"` on a 320x256 screen the three buttons were found by shotmap and clicked: answers 0, 1, 2 each "ok the chosen button". On the Workbench screen (issue #201) the requester does open, with no code change: it appears only some seconds after SHOT (a screenshot right after SHOT, or a few small moves, shows the empty desktop; the run was misread as "no window"), is small (about 150x105 pixels in the 1920x1080 display, centred) and its text is drawn (issue #206: it was reported missing, but the text is only tiny, 7 pixel glyphs in a 1920x1080 display, and a coarse shotmap `--step` skips them; at `--step 1` and in a black/white dump of the screenshot the body reads "Quit the game?" and "100% sure? (% as typed)", the buttons "Yes", "Maybe", "No", with the same picture after 8 and after 25 pairs of small moves; the EasyStruct E# fills in was not the cause and no code changed). After 8 pairs of small moves, clicks at x 905, 978 and 1028 (y 580) answered 0, 1 and 2, each with "ok the chosen button" (VM run, 2026-12-27); the game-screen case ("SCREEN ANSWER=1") still answered 1 |
 | filereq | 1 ok | 2 ok | the target has one extra check, "a file to pick is written" (`RAM:filereq-hello.txt`, `#if AMIGA`), before the one both sides have; the requester opens on the Workbench screen and its text is drawn (issue #209: a screenshot after 12 pairs of small moves, looked at with `--step 1` and a black/white dump: the window title, the Parent/Drawer/File/Pattern labels and the buttons "OK" and "Cancel" read; the glyphs are 7 pixels high in the 1920x1080 display, so the earlier "not drawn" note was the same misreading as for the message requester, #206; the button labels sit a little left of the button centres, not looked into): clicking the buttons works: `click 685,842` (OK, with `--args EXPECT=RAM:filereq-hello.txt`) gave "picked RAM:filereq-hello.txt" and "ok the expected path was picked", `click 1286,842` (Cancel) gave "result: cancelled", Save mode (`--args "SAVE EXPECT=RAM:filereq-hello.txt"`, 16 pairs of moves; with 12 the click was lost once) picked it too; `key 68` (Return) picked `RAM:filereq-hello.txt` ("picked RAM:filereq-hello.txt", also with `SAVE`), `key 69` (Esc) gave "result: cancelled" |
-| wbstart | 0 ok | 0 ok | `run --args "SEED=7 AUTO" --input "click 52,40"`: "arguments 2, SEED 7, AUTO yes, stack (not read)", the close gadget ends it (exit 0). Started from a shell, not by double-click on the icon: not verified |
+| wbstart | 0 ok | 0 ok | `run --args "SEED=7 AUTO" --input "click 52,40"`: "arguments 2, SEED 7, AUTO yes, stack (not read)", the close gadget ends it (exit 0). From Ambient by double-click (`run --desktop`, 2026-12-29, the section above): the window shows the icon's tool types (Arguments 2, SEED 42, AUTO yes) |
 
 - **Fixed (MorphOS only, the C of the other targets is unchanged, compared by bytes for sound, assets, controls, chipcheck and
   timing on m68k, os4, aros, aros-i386 and sdl):**
@@ -245,8 +292,7 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
 - **Tests:** `dotnet test` 1061 passed, 4 skipped, 0 failed (before the new tests); the new `MorphOsSampleTests` (sound channel per voice on morphos and aros but not m68k/os4, the chipcheck and timing skips only on morphos) 6 passed. For #199: `dotnet test` 1072 passed, 4 skipped, 0 failed (the runner test now also checks `-audiodev none,id=snd0` and
   `-M pegasos2,audiodev=snd0`; a new `MorphOsSampleTests` case checks that only the morphos C has the repeat buffer). The C of `sound` for
   m68k, os4, aros, aros-i386 and sdl is byte for byte the same as before the change.
-- **Not run or not verified:** the asl file requester of `samples/asl`; a Workbench start by
-  double-click (wbstart); precompiled package binaries on MorphOS; `fonts` and `textspeed` (issue #197); a slider drag with `down`/`up` in boopsi on MorphOS; the m68k comparison of the `mui` interactive run (click positions not found on m68k; not run); real hardware. The `[Interrupt]`
+- **Not run or not verified:** `fonts` and `textspeed` (issue #197; since run, see that section); the m68k comparison of the `mui` interactive run (click positions not found on m68k; not run); real hardware. The `[Interrupt]`
   servers (#200) run (the interrupts row of the table above); `Requester.Show` on the Workbench screen (#201) works (the requester row of the table above) and the audio.device writes (#199) are fixed (above).
 
 ## MorphOS shared libraries: `.library` from E# for `--target morphos` (issue #182, step 4)
@@ -2619,7 +2665,7 @@ Open work as of 2026-12-29. The GitHub issues are the live list (the v1 tracker 
 - **Desktop releases from sdl (#156):** open, nothing built. A Windows `.exe` needs a Windows machine to verify (#11), a macOS `.app` needs a Mac; the Linux archive is close. The command name (`esharp publish ...`) is "to settle" in the issue.
 
 **PowerPC targets**
-- **MorphOS (#182):** steps 1 to 4 are done: the VM install, the runner (`esharp run/test --target morphos`, see "MorphOS runner"), the samples ("MorphOS: the remaining samples in the VM"), drawing, text and fonts (#189, #197, #209), sound (#199), `[Interrupt]` servers (#200, also on AmigaOS 4), `Requester.Show` and its text on the Workbench screen (#201, #206), frame pacing (#203) and the `.library` ("MorphOS shared libraries"). The issue stays open for what the sections list as not run: the asl file requester of `samples/asl`, a Workbench start by double-click, precompiled package binaries on MorphOS, a slider drag in boopsi, `remove-hook`, other tablet stretches, a local `ppc-morphos-gcc`, and real MorphOS hardware. It runs in a QEMU `pegasos2` VM only.
+- **MorphOS (#182):** steps 1 to 4 are done: the VM install, the runner (`esharp run/test --target morphos`, see "MorphOS runner"), the samples ("MorphOS: the remaining samples in the VM"), drawing, text and fonts (#189, #197, #209), sound (#199), `[Interrupt]` servers (#200, also on AmigaOS 4), `Requester.Show` and its text on the Workbench screen (#201, #206), frame pacing (#203) and the `.library` ("MorphOS shared libraries"). The asl file requester, a Workbench start by double-click from Ambient, precompiled package binaries and the boopsi slider drag run since 2026-12-29 ("MorphOS: the last sample runs in the VM"). The issue stays open for what the sections list as not run: `remove-hook`, other tablet stretches, a local `ppc-morphos-gcc`, and real MorphOS hardware. It runs in a QEMU `pegasos2` VM only.
 - **MorphOS crashes and trace (#213, done in PR #215):** serial `Trace.Line`/`Value`, `Trace.Where` with a hunk and offset that `esharp addr --target morphos` maps to the C# line, and the MorphOS exception report for `samples/crash` mapped the same way; verified in the MorphOS VM only (see docs/DEBUGGING.md). Open: real MorphOS hardware.
 - **AmigaOS 4.1 (VM, wave 7):** runs in the QEMU pegasos2 VM; no open issue. OS4 sound on real hardware is not verified.
 - **ARiAOS4 (#212):** a watch item. Its images are not public yet (the project's own claim, not verified by us); nothing to do until they are, then the os4 sample tests on it and a look at an ARM target if an SDK and toolchain appear (an ARM target needs the maintainer's decision).

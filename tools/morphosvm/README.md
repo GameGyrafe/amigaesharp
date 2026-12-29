@@ -117,6 +117,22 @@ pixels. Examples: `samples/gui` `--input "click 206,93;click 52,40"` (Hello, the
 `--input "screen 320,200;click 80,140;click 240,140;key 69"` (higher, lower, Esc). VNC clients do not undo the stretch, so
 clicking by hand over VNC misses.
 
+Two more steps: `dbl X,Y` double-clicks (two clicks 180 ms apart, for Ambient's icons) and `sleep S` waits S seconds (0 to
+600).
+
+### Files in RAM: and a start from Ambient (`--files`, `--desktop`; `esharp run` only)
+
+- `--files <dir>`: the folder goes on the CD as `ESTEST:Files`, and `autorun` runs `Copy ESTEST:Files/#? RAM: ALL QUIET`
+  before the program, so the program finds those files in `RAM:`. `samples/asl` opens its file requester only when
+  `RAM:asl-open` exists: `--files <a folder with a file asl-open>` gives it one.
+- `--desktop`: a Workbench start. `autorun` writes the start marker and a `SHOT` line, and does not run the program; the boot goes
+  on to Ambient, which shows the `ESTEST` CD on its desktop with the program and its `.info` (Ambient shows only the files that
+  have an icon). The `--input` script is sent after that `SHOT`, before Ambient is up, so it starts with a `sleep` (40 s was
+  enough in every run); it then double-clicks the CD's icon and the program's. The run ends after the input and the
+  `--screenshot`; nothing is read from the program (a Workbench start has no console). With the maintainer's VM (1920x1080
+  Ambient screen, the default icon places) `samples/wbstart`: `--desktop --input "sleep 40;dbl 200,70;sleep 6;dbl 250,220;sleep 8"`
+  (the CD's icon is the third on the top row, after MorphOS and Trashcan; the drawer opens with the program's icon at its top left).
+
 The unit test that boots the VM runs only with `ESHARP_MORPHOS_VM_TESTS=1` (and `ESHARP_MORPHOS_VM`); a plain `dotnet test`
 skips it.
 

@@ -52,20 +52,37 @@ public static class MorphOsVm
     /// the output goes to a file in RAM: instead (appended: the follower can open it at the same time), and <c>estype -f</c>, run
     /// in the background first, sends each new line to the debug port as it comes. The program's return code goes straight there
     /// after it; then the stop file tells the follower to copy the rest and write the end marker. <paramref name="libraries"/>: the CD has
-    /// the E# libraries the program uses in ESTEST:Libs, which is added to LIBS: first.
+    /// the E# libraries the program uses in ESTEST:Libs, which is added to LIBS: first. <paramref name="files"/>: the CD has a drawer
+    /// ESTEST:Files (<c>esharp run --files</c>) whose contents are copied into RAM: before the program starts.
+    /// <paramref name="desktop"/> (<c>esharp run --desktop</c>): the program is not started at all; the script only marks the
+    /// start and a SHOT line, and the boot goes on to Ambient, where the input script starts the program from its icon on the CD.
     /// </summary>
-    public static string Autorun(string program, string nonce, string? programArgs = null, bool libraries = false) =>
-        "; E# morphos run harness (esharp run/test --target morphos)\n" +
-        "FailAt 1000000\n" +
-        "Stack 1000000\n" +
-        $"{Volume}:estype -t \"ESHARP-BEGIN {nonce}\"\n" +
-        "CD RAM:\n" +
-        $"Echo >{OutFile} NOLINE \"\"\n" +
-        $"Run >NIL: {Volume}:estype -f {OutFile} {DoneFile} \"ESHARP-END {nonce}\"\n" +
-        (libraries ? $"Assign LIBS: {Volume}:Libs ADD\n" : "") +   // the E# libraries the program uses (issue #182)
-        $"{Volume}:{program} >>{OutFile}{(string.IsNullOrWhiteSpace(programArgs) ? "" : " " + programArgs.Trim())}\n" +
-        $"{Volume}:estype -t \"ESHARP-RC {nonce} $RC\"\n" +
-        $"Echo >{DoneFile} \"\"\n";
+    public static string Autorun(string program, string nonce, string? programArgs = null, bool libraries = false, bool files = false, bool desktop = false)
+    {
+        var sb = new StringBuilder();
+        sb.Append("; E# morphos run harness (esharp run/test --target morphos)\n");
+        sb.Append("FailAt 1000000\n");
+        sb.Append("Stack 1000000\n");
+        sb.Append($"{Volume}:estype -t \"ESHARP-BEGIN {nonce}\"\n");
+        if (!desktop)
+        {
+            sb.Append("CD RAM:\n");
+            sb.Append($"Echo >{OutFile} NOLINE \"\"\n");
+            sb.Append($"Run >NIL: {Volume}:estype -f {OutFile} {DoneFile} \"ESHARP-END {nonce}\"\n");
+        }
+        if (libraries) sb.Append($"Assign LIBS: {Volume}:Libs ADD\n");   // the E# libraries the program uses (issue #182)
+        if (files) sb.Append($"Copy {Volume}:Files/#? RAM: ALL QUIET\n");   // esharp run --files
+        if (desktop)
+        {
+            // The host sends the input script (which waits for Ambient, then double-clicks the icons) after this line.
+            sb.Append($"{Volume}:estype -t \"{Os4Vm.LinePrefix}SHOT\"\n");
+            return sb.ToString();
+        }
+        sb.Append($"{Volume}:{program} >>{OutFile}{(string.IsNullOrWhiteSpace(programArgs) ? "" : " " + programArgs.Trim())}\n");
+        sb.Append($"{Volume}:estype -t \"ESHARP-RC {nonce} $RC\"\n");
+        sb.Append($"Echo >{DoneFile} \"\"\n");
+        return sb.ToString();
+    }
 
     public const string OutFile = "RAM:esharp-out", DoneFile = "RAM:esharp-done";
 
@@ -136,7 +153,7 @@ public static class MorphOsVm
     private static string LockPath => Path.Combine(TmpRoot, "esharp-morphosvm.lock");
     internal const string WorkPrefix = "esharp-mos-";
 
-    public static (int Exit, string Output) Run(string exe, TimeSpan timeout, string? docker, string? screenshot, string? serialOut = null, bool echo = true, string? input = null, string? programArgs = null, RunInfo? info = null, string? localCc = null)
+    public static (int Exit, string Output) Run(string exe, TimeSpan timeout, string? docker, string? screenshot, string? serialOut = null, bool echo = true, string? input = null, string? programArgs = null, RunInfo? info = null, string? localCc = null, string? files = null, bool desktop = false)
     {
         if (Os4Vm.ProgramArgsError(programArgs) is { } argsError) return Os4Vm.Fail(argsError);
         List<MorphOsInput.Step>? inputSteps = null;
@@ -145,6 +162,8 @@ public static class MorphOsVm
             try { inputSteps = MorphOsInput.Parse(input); }
             catch (FormatException e) { return Os4Vm.Fail(e.Message); }
         }
+        if (files != null && !Directory.Exists(files)) return Os4Vm.Fail($"--files: no folder {files}");
+        if (desktop && inputSteps == null && screenshot == null) return Os4Vm.Fail("--desktop needs --input (to start the program from its icon) or --screenshot");
         var vm = FindVm(Environment.GetEnvironmentVariable("ESHARP_MORPHOS_VM"), out var vmError);
         if (vm == null) return Os4Vm.Fail(vmError!);
         foreach (var tool in new[] { "qemu-system-ppc", "qemu-img" })
@@ -164,8 +183,10 @@ public static class MorphOsVm
             Directory.CreateDirectory(Path.Combine(cd, "Libs"));
             foreach (var lib in libraries) File.Copy(lib, Path.Combine(cd, "Libs", Path.GetFileName(lib)));
         }
+        // esharp run --files <dir>: the folder goes on the CD as ESTEST:Files, which autorun copies into RAM: before the program.
+        if (files != null) CopyTree(files, Path.Combine(cd, "Files"));
         var nonce = Guid.NewGuid().ToString("N")[..12];
-        File.WriteAllText(Path.Combine(cd, "autorun"), Autorun(name, nonce, programArgs, libraries.Count > 0));
+        File.WriteAllText(Path.Combine(cd, "autorun"), Autorun(name, nonce, programArgs, libraries.Count > 0, files != null, desktop));
         var image = docker ?? Program.DefaultImage(ESharp.Compiler.Targets.MorphOs);
         if (!Os4Vm.BuildEstype(runDir, cd, docker, localCc, "estype-morphos.c", "ppc-morphos-gcc", new[] { "-noixemul", "-O2" }, ESharp.Compiler.Targets.MorphOs))
             return Os4Vm.Fail("could not build the estype helper (needs ppc-morphos-gcc, --toolchain or --docker)");
@@ -225,8 +246,14 @@ public static class MorphOsVm
                     shotTaken = true;
                     Thread.Sleep(1000);   // let the program draw its frame
                     AfterShot(qmp, runDir, inputSteps, screenshot);
+                    if (desktop) break;   // no end marker comes: the run is the input script and the screenshot
                 }
                 if (state.Ended) break;
+            }
+            if (desktop && shotTaken)
+            {
+                Console.Error.WriteLine("esharp: --desktop: the input script and the screenshot are done; the program's own output is not read in this mode");
+                return (0, state.Output);
             }
             if (!shotTaken) Console.Error.WriteLine("esharp: the program never printed SHOT, so no screenshot was taken and no input was sent");
             if (serialOut != null)
@@ -263,6 +290,14 @@ public static class MorphOsVm
             qemu?.Dispose();
             try { if (Directory.Exists(work)) Directory.Delete(work, recursive: true); } catch (IOException) { }
         }
+    }
+
+    /// <summary>Copies a folder with its subfolders (for <c>--files</c>).</summary>
+    internal static void CopyTree(string from, string to)
+    {
+        Directory.CreateDirectory(to);
+        foreach (var f in Directory.GetFiles(from)) File.Copy(f, Path.Combine(to, Path.GetFileName(f)));
+        foreach (var d in Directory.GetDirectories(from)) CopyTree(d, Path.Combine(to, Path.GetFileName(d)));
     }
 
     /// <summary>After SHOT: the input script (positions need the display size, from a first screendump), then the screenshot.</summary>
@@ -388,8 +423,8 @@ public static class MorphOsVm
 
 /// <summary>
 /// Scripted input for morphos runs through QMP's <c>input-send-event</c>, with the script language of the other targets:
-/// <c>click X,Y</c>, <c>rel DX,DY</c>, <c>press</c>, <c>down</c>, <c>up</c>, <c>key N</c> (N an Amiga raw key code, as for os4),
-/// steps separated by ';'. The pointer is a USB tablet, so positions are absolute: <c>click X,Y</c> goes straight to pixel X,Y and
+/// <c>click X,Y</c>, <c>dbl X,Y</c> (a double-click), <c>rel DX,DY</c>, <c>press</c>, <c>down</c>, <c>up</c>, <c>key N</c> (N an
+/// Amiga raw key code, as for os4), <c>sleep S</c> (a pause of S seconds), steps separated by ';'. The pointer is a USB tablet, so positions are absolute: <c>click X,Y</c> goes straight to pixel X,Y and
 /// <c>rel</c> moves from the last position (in steps, so that a held button drags). MorphOS maps the tablet's range onto the front
 /// screen, whatever the display mode (a 320x200 screen in the corner of a 640x480 mode gets the whole range), and stretches it by
 /// about 1.1115 around the screen's centre (measured on the 1920x1080 Ambient screen and on a 320x200 program screen); every
@@ -403,7 +438,7 @@ public static class MorphOsInput
     /// <summary>Pixels per move event when a <c>rel</c> step is split up.</summary>
     public const int Chunk = 24;
 
-    public enum Kind { Move, Rel, Press, Down, Up, Key, Screen }
+    public enum Kind { Move, Rel, Press, Down, Up, Key, Screen, Double, Sleep }
 
     public readonly record struct Step(Kind Kind, int X = 0, int Y = 0, string[]? Keys = null);
 
@@ -420,6 +455,13 @@ public static class MorphOsInput
             try
             {
                 if (parts[0] == "click" && parts.Length == 2) { var (x, y) = Pair(parts[1]); steps.Add(new Step(Kind.Move, x, y)); steps.Add(new Step(Kind.Press)); }
+                else if (parts[0] == "dbl" && parts.Length == 2) { var (x, y) = Pair(parts[1]); steps.Add(new Step(Kind.Move, x, y)); steps.Add(new Step(Kind.Double)); }
+                else if (parts[0] == "sleep" && parts.Length == 2)
+                {
+                    var seconds = int.Parse(parts[1], CultureInfo.InvariantCulture);
+                    if (seconds < 0 || seconds > 600) throw new FormatException("sleep takes 0 to 600 seconds");
+                    steps.Add(new Step(Kind.Sleep, seconds));
+                }
                 else if (parts[0] == "rel" && parts.Length == 2) { var (x, y) = Pair(parts[1]); steps.Add(new Step(Kind.Rel, x, y)); }
                 else if (parts[0] == "screen" && parts.Length == 2)
                 {
@@ -437,7 +479,7 @@ public static class MorphOsInput
             }
             catch (Exception e) when (e is FormatException or IndexOutOfRangeException or OverflowException)
             {
-                throw new FormatException($"bad input step '{raw}' (use 'screen W,H', 'click X,Y', 'rel DX,DY', 'press', 'down', 'up' or 'key N'; N is an Amiga raw key code for morphos): {e.Message}");
+                throw new FormatException($"bad input step '{raw}' (use 'screen W,H', 'click X,Y', 'dbl X,Y', 'rel DX,DY', 'press', 'down', 'up', 'key N' or 'sleep S'; N is an Amiga raw key code for morphos): {e.Message}");
             }
         }
         return steps;
@@ -485,6 +527,14 @@ public static class MorphOsInput
                     // the positions that follow are pixels of a W x H screen: MorphOS maps the tablet onto the front screen
                     width = s.X; height = s.Y; px = width / 2; py = height / 2;
                     break;
+                case Kind.Double:
+                    // two clicks well inside the double-click time (Ambient's icons, a drawer, a program)
+                    events.Add(new Event(Button(true), 60));
+                    events.Add(new Event(Button(false), 120));
+                    events.Add(new Event(Button(true), 60));
+                    events.Add(new Event(Button(false), 500));
+                    break;
+                case Kind.Sleep: events.Add(new Event(null, s.X * 1000)); break;
                 case Kind.Down: events.Add(new Event(Button(true), 300)); break;
                 case Kind.Up: events.Add(new Event(Button(false), 500)); break;
                 case Kind.Key:

@@ -278,6 +278,71 @@ static inline STRPTR FGets(BPTR fh, STRPTR buf, unsigned long n) { (void)fh; (vo
     }
 
     [Fact]
+    public void Autorun_without_options_is_the_script_runs_always_had()
+    {
+        Assert.Equal(
+            "; E# morphos run harness (esharp run/test --target morphos)\nFailAt 1000000\nStack 1000000\n" +
+            "ESTEST:estype -t \"ESHARP-BEGIN n0nce\"\nCD RAM:\nEcho >RAM:esharp-out NOLINE \"\"\n" +
+            "Run >NIL: ESTEST:estype -f RAM:esharp-out RAM:esharp-done \"ESHARP-END n0nce\"\n" +
+            "Assign LIBS: ESTEST:Libs ADD\n" +
+            "ESTEST:demo >>RAM:esharp-out A=1\nESTEST:estype -t \"ESHARP-RC n0nce $RC\"\nEcho >RAM:esharp-done \"\"\n",
+            MorphOsVm.Autorun("demo", "n0nce", "A=1", libraries: true));
+    }
+
+    [Fact]
+    public void Files_are_copied_into_RAM_before_the_program_starts()
+    {
+        var lines = MorphOsVm.Autorun("asl", "n0nce", null, files: true).Split('\n');
+        var copy = Array.IndexOf(lines, "Copy ESTEST:Files/#? RAM: ALL QUIET");
+        var follow = Array.IndexOf(lines, "Run >NIL: ESTEST:estype -f RAM:esharp-out RAM:esharp-done \"ESHARP-END n0nce\"");
+        Assert.True(copy > follow && copy < Array.IndexOf(lines, "ESTEST:asl >>RAM:esharp-out"), string.Join("\n", lines));
+        Assert.DoesNotContain("Copy ESTEST:Files", MorphOsVm.Autorun("asl", "n0nce"));
+
+        var dir = Path.Combine(Path.GetTempPath(), "esharp-files-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(dir, "from", "sub"));
+            File.WriteAllText(Path.Combine(dir, "from", "asl-open"), "x");
+            File.WriteAllText(Path.Combine(dir, "from", "sub", "deeper"), "y");
+            MorphOsVm.CopyTree(Path.Combine(dir, "from"), Path.Combine(dir, "cd", "Files"));
+            Assert.Equal("x", File.ReadAllText(Path.Combine(dir, "cd", "Files", "asl-open")));
+            Assert.Equal("y", File.ReadAllText(Path.Combine(dir, "cd", "Files", "sub", "deeper")));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
+    public void Desktop_mode_marks_the_start_and_SHOT_and_does_not_run_the_program()
+    {
+        var script = MorphOsVm.Autorun("wbstart", "n0nce", "SEED=7", libraries: true, desktop: true);
+        var lines = script.TrimEnd('\n').Split('\n');
+        Assert.Equal("ESTEST:estype -t \"ESHARP-BEGIN n0nce\"", lines[3]);
+        Assert.Equal("Assign LIBS: ESTEST:Libs ADD", lines[4]);
+        Assert.Equal("ESTEST:estype -t \"ES: SHOT\"", lines[^1]);   // the host parses it as the program's SHOT line
+        Assert.DoesNotContain("ESTEST:wbstart", script);   // Ambient starts it, from its icon
+        Assert.DoesNotContain("esharp-out", script);
+        var state = Os4Vm.Parse("ESHARP-BEGIN n0nce\nES: SHOT\n", "n0nce");
+        Assert.True(state.Begun && state.Shot && !state.Ended);
+    }
+
+    [Fact]
+    public void Double_click_and_sleep_steps()
+    {
+        var events = MorphOsInput.Events(MorphOsInput.Parse("dbl 200,70;sleep 3"), 1920, 1080);
+        Assert.Equal(6, events.Count);
+        Assert.Contains($"\"value\":{MorphOsInput.Absolute(200, 1920, MorphOsInput.StretchX)}}}", events[0].Json);
+        Assert.Equal(new[] { "\"down\":true", "\"down\":false", "\"down\":true", "\"down\":false" },
+            events.Skip(1).Take(4).Select(e => e.Json!.Contains("\"down\":true") ? "\"down\":true" : "\"down\":false"));
+        Assert.True(events.Skip(1).Take(3).Sum(e => e.DelayMs) < 500);   // well inside a double-click time
+        Assert.Null(events[5].Json);
+        Assert.Equal(3000, events[5].DelayMs);
+        Assert.Throws<FormatException>(() => MorphOsInput.Parse("sleep"));
+        Assert.Throws<FormatException>(() => MorphOsInput.Parse("sleep -1"));
+        Assert.Throws<FormatException>(() => MorphOsInput.Parse("sleep 601"));
+        Assert.Throws<FormatException>(() => MorphOsInput.Parse("dbl 5"));
+    }
+
+    [Fact]
     public void Drag_holds_the_button_over_the_moves_and_bad_steps_are_refused()
     {
         var json = MorphOsInput.Events(MorphOsInput.Parse("down;rel 10,0;up"), 640, 480).Select(e => e.Json!).ToList();
