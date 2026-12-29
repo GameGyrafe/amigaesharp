@@ -82,7 +82,8 @@ public static class Trace
     /// <summary>
     /// Writes <c>label: </c> and where this call is in the program, in the form the target's crash reports use and
     /// <c>esharp addr</c> takes: <c>hunk 0 offset 0x1a2c</c> (m68k), <c>segment 1 .text offset 0x698</c> (AROS),
-    /// <c>_start+0x9cc</c> (AmigaOS 4). Use it to see how far a program got, or to find a line's code offset.
+    /// <c>_start+0x9cc</c> (AmigaOS 4), <c>hunk 1 offset 0x4f0</c> (MorphOS: the ELF section and the offset in it). Use it to see
+    /// how far a program got, or to find a line's code offset.
     /// </summary>
     [Conditional("TRACE")]
     [Native("es_trace_where")]

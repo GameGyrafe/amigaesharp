@@ -14,11 +14,13 @@ internal sealed partial class CEmitter
     /// process's pr_SegList entry 3) for the segment that holds the address.</item>
     /// <item>AROS: <c>segment N .name offset 0x…</c> from debug.library's DecodeLocationA (the numbers its crash report prints).</item>
     /// <item>AmigaOS 4: <c>_start+0x…</c> (the newlib start-up code; esharp addr finds the symbol in the exe).</item>
-    /// <item>Elsewhere (MorphOS): the label and a note that there is no code offset yet.</item>
+    /// <item>MorphOS: <c>hunk N offset 0x…</c> from sysdebug.library's SysDebugFindSeg (the numbers of MorphOS's exception
+    /// report: N is the ELF section index, 1 for .text).</item>
+    /// <item>Elsewhere: the label and a note that there is no code offset.</item>
     /// </list>
     /// Needs es_rawputchar and es_rawioinit from the serial trace block before it.
     /// </summary>
-    private static void EmitTraceWhere(StringBuilder r)
+    private void EmitTraceWhere(StringBuilder r)
     {
         r.AppendLine("/* Trace.Where: the address of the call, as the target's crash reports give it (esharp addr maps it to the C# line). */");
         // The empty asm after the call keeps it out of tail position (a jump would report the caller's caller).
@@ -121,6 +123,30 @@ internal sealed partial class CEmitter
         r.AppendLine("    else { es_trace_where_text(\": address \"); es_trace_where_hex((unsigned long)pc); }");
         r.AppendLine("    es_rawputchar('\\n');");
         r.AppendLine("}");
+        if (MorphOs)   // only in the C of a morphos build: the other targets' C stays as it was
+        {
+            r.AppendLine("#elif defined(__MORPHOS__)");
+            // sysdebug.library's SysDebugFindSeg gives the numbers MorphOS's own exception report prints ("[Hunk 1 Offset 0x...]"):
+            // the loaded ELF section's number and the offset in it.
+            r.AppendLine("#include <proto/sysdebug.h>");
+            r.AppendLine("static __attribute__((noinline)) void es_trace_where_at(const char *label)");
+            r.AppendLine("{");
+            r.AppendLine("    const char *pc = ES_TRACE_CALL_PC;");
+            r.AppendLine("    struct Library *SysDebugBase = OpenLibrary((CONST_STRPTR)\"sysdebug.library\", 0);   /* local: no auto-open */");
+            r.AppendLine("    ULONG number = 0, offset = 0;");
+            r.AppendLine("    int found = 0;");
+            r.AppendLine("    if (SysDebugBase)");
+            r.AppendLine("    {");
+            r.AppendLine("        found = SysDebugFindSeg((ULONG)(uintptr_t)pc, &number, &offset) != NULL;");
+            r.AppendLine("        CloseLibrary(SysDebugBase);");
+            r.AppendLine("    }");
+            r.AppendLine("    es_rawioinit();");
+            r.AppendLine("    es_trace_where_text(label);");
+            r.AppendLine("    if (!found) { es_trace_where_text(\": not found by sysdebug.library, address \"); es_trace_where_hex((unsigned long)(uintptr_t)pc); }");
+            r.AppendLine("    else { es_trace_where_text(\": hunk \"); es_trace_where_dec((unsigned long)number); es_trace_where_text(\" offset \"); es_trace_where_hex((unsigned long)offset); }");
+            r.AppendLine("    es_rawputchar('\\n');");
+            r.AppendLine("}");
+        }
         r.AppendLine("#else");
         r.AppendLine("static __attribute__((noinline)) void es_trace_where_at(const char *label)");
         r.AppendLine("{");
