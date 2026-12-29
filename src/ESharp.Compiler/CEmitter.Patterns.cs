@@ -378,7 +378,7 @@ internal sealed partial class CEmitter
             }
             foreach (var id in root.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>())
             {
-                if (id.Identifier.Text != "_" || id.Parent is not ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax } }) continue;
+                if (id.Identifier.ValueText != "_" || id.Parent is not ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax } }) continue;
                 if (!id.Ancestors().OfType<WhenClauseSyntax>().Any()) continue;
                 if (id.Ancestors().TakeWhile(a => a != root).Any(a => a is SwitchExpressionArmSyntax or LambdaExpressionSyntax or SwitchExpressionSyntax)) continue;
                 if (Model(id).GetSymbolInfo(id).Symbol is not IDiscardSymbol discard) continue;

@@ -356,7 +356,7 @@ internal sealed partial class CEmitter
             var model = Model(decl);
             foreach (var n in body.DescendantNodes().OfType<IdentifierNameSyntax>())
             {
-                if (n.Identifier.Text != sym.Name || !SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(n).Symbol, sym)) continue;
+                if (n.Identifier.ValueText != sym.Name || !SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(n).Symbol, sym)) continue;
                 // Captured: only a write from inside a lambda or local function can change it behind the code's back (a read cannot).
                 if (Owner(n) != home) { if (WrittenThrough(n)) { result = true; break; } continue; }
                 SyntaxNode x = n;
@@ -568,7 +568,7 @@ internal sealed partial class CEmitter
 
     private static IParameterSymbol? ParameterOf(ArgumentSyntax a, IMethodSymbol m)
     {
-        if (a.NameColon != null) return m.Parameters.FirstOrDefault(p => p.Name == a.NameColon.Name.Identifier.Text);
+        if (a.NameColon != null) return m.Parameters.FirstOrDefault(p => p.Name == a.NameColon.Name.Identifier.ValueText);
         if (a.Parent is not ArgumentListSyntax and not BracketedArgumentListSyntax) return null;
         var index = a.Parent is ArgumentListSyntax list ? list.Arguments.IndexOf(a) : ((BracketedArgumentListSyntax)a.Parent).Arguments.IndexOf(a);
         return index < m.Parameters.Length ? m.Parameters[index] : m.Parameters.LastOrDefault(p => p.IsParams);
@@ -616,7 +616,7 @@ internal sealed partial class CEmitter
         var ops = new List<Operand?>();
         if (m.MethodKind == MethodKind.DelegateInvoke)
         {
-            var callee = inv.Expression is MemberAccessExpressionSyntax { Name.Identifier.Text: "Invoke" } inva ? inva.Expression : inv.Expression;
+            var callee = inv.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Invoke" } inva ? inva.Expression : inv.Expression;
             if (Model(callee).GetSymbolInfo(callee).Symbol is IEventSymbol) return null;   // EventRaise: the arguments go into temporaries in order
             if (IsSimple(callee) && (HoldsAroundCall(callee, m) || ArgumentsRunCode(inv.ArgumentList) && HoldsWhenShared(callee)))
             {
@@ -800,7 +800,7 @@ internal sealed partial class CEmitter
 
     /// <summary>The index of the parameter argument <paramref name="i"/> (written as <paramref name="a"/>) goes to.</summary>
     private static int ParameterIndex(ArgumentSyntax a, int i, IMethodSymbol m) =>
-        a.NameColon == null ? i : m.Parameters.IndexOf(m.Parameters.FirstOrDefault(p => p.Name == a.NameColon.Name.Identifier.Text)!);
+        a.NameColon == null ? i : m.Parameters.IndexOf(m.Parameters.FirstOrDefault(p => p.Name == a.NameColon.Name.Identifier.ValueText)!);
 
     /// <summary>The optional parameters of <paramref name="m"/> that <paramref name="args"/> leaves out (not a params array).</summary>
     private static List<IParameterSymbol> OmittedParameters(SeparatedSyntaxList<ArgumentSyntax> args, IMethodSymbol m)

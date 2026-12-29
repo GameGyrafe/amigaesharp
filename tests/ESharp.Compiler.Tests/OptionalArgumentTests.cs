@@ -132,6 +132,27 @@ s.All(); Dos.PutStr($""{Log}\n"");";
         AssertRuns(Program(members, body), "128 129 153 123 427 74 123\n");
     }
 
+    [Fact]
+    public void Named_arguments_with_verbatim_names_find_their_parameters()
+    {
+        // "@class: 1" names the parameter "class": the lookup goes by the identifier's value, not its text with the "@".
+        const string members = @"
+public delegate void HV(int a, int @class);
+public class SrcV
+{
+    public event HV Ev;
+    public void Raise() { Ev(@class: 9, a: 1); }
+}
+static int Log;
+static int F3(int @class = 5, int b = 6) { return @class * 10 + b; }";
+        const string body = @"
+SrcV s = new SrcV();
+s.Ev += (a, c) => { Log = a * 10 + c; };
+s.Raise();
+Dos.PutStr($""{F3(@class: 1)} {F3(b: 2, @class: 3)} {Log}\n"");";
+        AssertRuns(Program(members, body), "16 32 19\n");
+    }
+
     #endregion
 
     #region Constructors

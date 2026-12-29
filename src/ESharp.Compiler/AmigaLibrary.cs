@@ -362,7 +362,7 @@ public static class AmigaLibraries
         foreach (var (_, d) in types)
         {
             var nsName = d.Ancestors().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.BaseNamespaceDeclarationSyntax>().Reverse().Select(n => n.Name.ToString());
-            var full = string.Join(".", nsName.Append(d.Identifier.Text));
+            var full = string.Join(".", nsName.Append(d.Identifier.ValueText));
             if (d is Microsoft.CodeAnalysis.CSharp.Syntax.TypeDeclarationSyntax { TypeParameterList: not null }) continue;   // generic: no statics of its own to keep apart
             typeNames.Add(full);
         }

@@ -39,7 +39,7 @@ public sealed partial class SubsetAnalyzer
     {
         if (a.Parent is not BaseArgumentListSyntax { Parent: { } call } list) return null;
         if (model.GetSymbolInfo(call).Symbol is not IMethodSymbol m) return null;
-        if (a.NameColon != null) return m.Parameters.FirstOrDefault(p => p.Name == a.NameColon.Name.Identifier.Text);
+        if (a.NameColon != null) return m.Parameters.FirstOrDefault(p => p.Name == a.NameColon.Name.Identifier.ValueText);
         var index = list.Arguments.IndexOf(a);
         return index < m.Parameters.Length ? m.Parameters[index] : m.Parameters.LastOrDefault(p => p.IsParams);
     }
@@ -105,7 +105,7 @@ public sealed partial class SubsetAnalyzer
         if (local == null || !seen.Add(local)) return null;
         foreach (var id in body.DescendantNodes().OfType<IdentifierNameSyntax>())
         {
-            if (id.Identifier.Text != local.Name || !SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, local)) continue;
+            if (id.Identifier.ValueText != local.Name || !SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, local)) continue;
             if (id.Parent is AssignmentExpressionSyntax asg && asg.Left == id) continue;
             var inner = KeptHowFollowingLocals(model, id, body, seen);
             if (inner != null) return inner.Contains(" through the local ") ? inner : $"{inner} through the local '{local.Name}'";
@@ -257,7 +257,7 @@ public sealed partial class SubsetAnalyzer
             {
                 if (n is VariableDeclaratorSyntax vd && vd.Initializer != null && SymbolEqualityComparer.Default.Equals(c.SemanticModel.GetDeclaredSymbol(vd), local))
                     capturing |= IsCapturingLambda(c.SemanticModel, vd.Initializer.Value);
-                if (n is not IdentifierNameSyntax use || use.Identifier.Text != local.Name || !SymbolEqualityComparer.Default.Equals(c.SemanticModel.GetSymbolInfo(use).Symbol, local)) continue;
+                if (n is not IdentifierNameSyntax use || use.Identifier.ValueText != local.Name || !SymbolEqualityComparer.Default.Equals(c.SemanticModel.GetSymbolInfo(use).Symbol, local)) continue;
                 var site = ValueSite(use, out var parent);
                 if (parent is AssignmentExpressionSyntax asg && asg.Right == site && asg.IsKind(SyntaxKind.SimpleAssignmentExpression))
                 {

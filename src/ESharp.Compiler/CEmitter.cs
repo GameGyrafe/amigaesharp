@@ -2769,7 +2769,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
             if (node is DeclarationExpressionSyntax { Designation: ParenthesizedVariableDesignationSyntax }) continue;
             // out variables in a when clause are declared by PatternLocalDecls
             if (node is DeclarationExpressionSyntax de0 && de0.Ancestors().OfType<WhenClauseSyntax>().Any()) continue;
-            if (node is IdentifierNameSyntax { Identifier.Text: "_" } id0 && id0.Ancestors().OfType<WhenClauseSyntax>().Any()) continue;
+            if (node is IdentifierNameSyntax { Identifier.ValueText: "_" } id0 && id0.Ancestors().OfType<WhenClauseSyntax>().Any()) continue;
             if (node is DeclarationExpressionSyntax decl)
             {
                 if (decl.Designation is SingleVariableDesignationSyntax single &&
@@ -2784,7 +2784,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
             {
                 lines.Add(Decl(pl.Type, pl.Name, pd) + ";");
             }
-            else if (node is IdentifierNameSyntax { Identifier.Text: "_", Parent: ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax } } } id &&
+            else if (node is IdentifierNameSyntax { Identifier.ValueText: "_", Parent: ArgumentSyntax { Parent: ArgumentListSyntax { Parent: InvocationExpressionSyntax } } } id &&
                      Model(id).GetSymbolInfo(id).Symbol is IDiscardSymbol discard)
             {
                 lines.Add(Decl(discard.Type, DiscardName(id), id) + ";");
@@ -4083,7 +4083,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
             foreach (var item in oc.Initializer.Expressions)
             {
                 if (item is AssignmentExpressionSyntax { Left: IdentifierNameSyntax field } a && IsInitializable(Model(a).GetSymbolInfo(field).Symbol))
-                    sets.Append($"{temp}->{MemberPath(type, Model(a).GetSymbolInfo(field).Symbol!.ContainingType, field.Identifier.Text)} = {Expr(a.Right, top: true)}; ");
+                    sets.Append($"{temp}->{MemberPath(type, Model(a).GetSymbolInfo(field).Symbol!.ContainingType, field.Identifier.ValueText)} = {Expr(a.Right, top: true)}; ");
                 else if (item is AssignmentExpressionSyntax { Left: IdentifierNameSyntax prop } pa && pa.IsKind(SyntaxKind.SimpleAssignmentExpression)
                          && Model(pa).GetSymbolInfo(prop).Symbol is IPropertySymbol { IsStatic: false, IsIndexer: false, SetMethod: { } setter })
                     // A property with a setter body (new Text { Frame = 3 }): its setter runs on the new object, in initializer order.
@@ -4114,7 +4114,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
         {
             if (item is AssignmentExpressionSyntax { Left: IdentifierNameSyntax field } a &&
                 IsInitializable(Model(a).GetSymbolInfo(field).Symbol))
-                inits.Add($".{field.Identifier.Text} = {Expr(a.Right, top: true)}");
+                inits.Add($".{field.Identifier.ValueText} = {Expr(a.Right, top: true)}");
             else
                 Unsupported(item, "object initializer element");
         }
@@ -4133,16 +4133,16 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
             case IMethodSymbol { IsStatic: true, MethodKind: MethodKind.Ordinary or MethodKind.LocalFunction } group:
                 return MethodGroup(group, id);   // a method group converted to a delegate
             case IRangeVariableSymbol:
-                return id.Identifier.Text;   // a name bound by a LINQ query, which is a local of the loop it becomes
+                return id.Identifier.ValueText;   // a name bound by a LINQ query, which is a local of the loop it becomes
             case ILocalSymbol or IParameterSymbol:
-                return _captures.TryGetValue(sym, out var captured) ? captured : id.Identifier.Text;
+                return _captures.TryGetValue(sym, out var captured) ? captured : id.Identifier.ValueText;
             case IFieldSymbol f:
                 return FieldRef(f, id);
             case IPropertySymbol p:
                 return PropertyRead(p, null, id);
             default:
-                Unsupported(id, $"identifier '{id.Identifier.Text}'");
-                return id.Identifier.Text;
+                Unsupported(id, $"identifier '{id.Identifier.ValueText}'");
+                return id.Identifier.ValueText;
         }
     }
 
@@ -4358,7 +4358,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
         if (m.MethodKind == MethodKind.DelegateInvoke)
         {
             // f(x) and f.Invoke(x) call through the function pointer.
-            var callee = inv.Expression is MemberAccessExpressionSyntax { Name.Identifier.Text: "Invoke" } inva ? inva.Expression : inv.Expression;
+            var callee = inv.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Invoke" } inva ? inva.Expression : inv.Expression;
             if (Model(callee).GetSymbolInfo(callee).Symbol is IEventSymbol raised)
                 return EventRaise(raised, callee, inv.ArgumentList, m, inv);
             if (IsSimple(callee) && (HoldsAroundCall(callee, m) || ArgumentsRunCode(inv.ArgumentList) && HoldsWhenShared(callee)))
@@ -4453,15 +4453,15 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
                     foreach (var v in pd.Variables) Collect(v);
                     break;
                 case DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax sd }:
-                    targets.Add(sd.Identifier.Text);
+                    targets.Add(sd.Identifier.ValueText);
                     break;
                 case SingleVariableDesignationSyntax sv:
-                    targets.Add(sv.Identifier.Text);
+                    targets.Add(sv.Identifier.ValueText);
                     break;
                 case DiscardDesignationSyntax or DeclarationExpressionSyntax { Designation: DiscardDesignationSyntax }:
                     targets.Add(null);
                     break;
-                case IdentifierNameSyntax { Identifier.Text: "_" } id when Model(id).GetSymbolInfo(id).Symbol is IDiscardSymbol:
+                case IdentifierNameSyntax { Identifier.ValueText: "_" } id when Model(id).GetSymbolInfo(id).Symbol is IDiscardSymbol:
                     targets.Add(null);
                     break;
                 case ParenthesizedVariableDesignationSyntax nested:
@@ -4587,7 +4587,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
     private string Bind(VariableDesignationSyntax? designation, string subject, SyntaxNode at)
     {
         if (designation is SingleVariableDesignationSyntax single)
-            return $"(({single.Identifier.Text} = {subject}), 1)";
+            return $"(({single.Identifier.ValueText} = {subject}), 1)";
         return "1";
     }
 
@@ -4755,7 +4755,7 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
         if (_argOverride.TryGetValue(a, out var loaded)) return loaded;   // evaluated before the call (HeldArgumentCall)
         IParameterSymbol? param = null;
         if (a.NameColon != null)
-            param = m.Parameters.FirstOrDefault(p => p.Name == a.NameColon.Name.Identifier.Text);
+            param = m.Parameters.FirstOrDefault(p => p.Name == a.NameColon.Name.Identifier.ValueText);
         else if (a.Parent is ArgumentListSyntax list)
         {
             var index = list.Arguments.IndexOf(a);
@@ -4772,9 +4772,9 @@ ADD2SET(es_aros_wbstart, PROGRAM_ENTRIES, -50)
         switch (e)
         {
             case DeclarationExpressionSyntax decl when decl.Designation is SingleVariableDesignationSyntax single:
-                return "&" + single.Identifier.Text;
+                return "&" + single.Identifier.ValueText;
             case DeclarationExpressionSyntax:
-            case IdentifierNameSyntax { Identifier.Text: "_" } when Model(e).GetSymbolInfo(e).Symbol is IDiscardSymbol:
+            case IdentifierNameSyntax { Identifier.ValueText: "_" } when Model(e).GetSymbolInfo(e).Symbol is IDiscardSymbol:
                 return "&" + DiscardName(e);
         }
         if (Model(e).GetTypeInfo(e).Type is { } && IsAddressable(e))

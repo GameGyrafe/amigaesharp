@@ -221,10 +221,10 @@ public static class EsCompiler
                 {
                     switch (member)
                     {
-                        case Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax md: result.Add(type.Identifier.Text + "." + md.Identifier.Text); break;
-                        case Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax pd: result.Add(type.Identifier.Text + "." + pd.Identifier.Text); break;
+                        case Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax md: result.Add(type.Identifier.ValueText + "." + md.Identifier.ValueText); break;
+                        case Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax pd: result.Add(type.Identifier.ValueText + "." + pd.Identifier.ValueText); break;
                         case Microsoft.CodeAnalysis.CSharp.Syntax.FieldDeclarationSyntax fd:
-                            foreach (var v in fd.Declaration.Variables) result.Add(type.Identifier.Text + "." + v.Identifier.Text);
+                            foreach (var v in fd.Declaration.Variables) result.Add(type.Identifier.ValueText + "." + v.Identifier.ValueText);
                             break;
                     }
                 }

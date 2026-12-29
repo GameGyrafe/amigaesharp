@@ -72,7 +72,7 @@ internal sealed partial class CEmitter
     /// <summary>True when some class of the program declares its own Equals(object): then a call of Equals on a class reference may run user code.</summary>
     private bool AnyUserEqualsOverride() =>
         _compilation.SyntaxTrees.Where(_user.Contains).Any(tree => tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>()
-            .Any(d => d.Identifier.Text == "Equals" && Model(tree).GetDeclaredSymbol(d) is IMethodSymbol { Parameters.Length: 1 } m && m.Parameters[0].Type.SpecialType == SpecialType.System_Object));
+            .Any(d => d.Identifier.ValueText == "Equals" && Model(tree).GetDeclaredSymbol(d) is IMethodSymbol { Parameters.Length: 1 } m && m.Parameters[0].Type.SpecialType == SpecialType.System_Object));
 
     /// <summary>
     /// object.Equals(a, b), a.Equals(b) and object.ReferenceEquals(a, b) on class references, in a program where no class declares

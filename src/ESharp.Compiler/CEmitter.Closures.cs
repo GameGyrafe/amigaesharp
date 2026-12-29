@@ -144,7 +144,7 @@ internal sealed partial class CEmitter
     {
         if (a.Parent is not BaseArgumentListSyntax { Parent: { } call } list) return null;
         if (Model(a).GetSymbolInfo(call).Symbol is not IMethodSymbol m) return null;
-        if (a.NameColon != null) return m.Parameters.FirstOrDefault(p => p.Name == a.NameColon.Name.Identifier.Text);
+        if (a.NameColon != null) return m.Parameters.FirstOrDefault(p => p.Name == a.NameColon.Name.Identifier.ValueText);
         var index = list.Arguments.IndexOf(a);
         return index < m.Parameters.Length ? m.Parameters[index] : m.Parameters.LastOrDefault(p => p.IsParams);
     }
@@ -179,7 +179,7 @@ internal sealed partial class CEmitter
         switch (p)
         {
             case InvocationExpressionSyntax inv when inv.Expression == node:
-            case MemberAccessExpressionSyntax { Name.Identifier.Text: "Invoke", Parent: InvocationExpressionSyntax } ma when ma.Expression == node:
+            case MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Invoke", Parent: InvocationExpressionSyntax } ma when ma.Expression == node:
             case ConditionalAccessExpressionSyntax ca when ca.Expression == node:
             case BinaryExpressionSyntax { RawKind: (int)SyntaxKind.EqualsExpression or (int)SyntaxKind.NotEqualsExpression }:
                 return new Site(SiteKind.Borrowed);
@@ -253,7 +253,7 @@ internal sealed partial class CEmitter
         if (fn != null)
             foreach (var id in fn.DescendantNodes().OfType<IdentifierNameSyntax>())
             {
-                if (id.Identifier.Text != v.Name || !SymbolEqualityComparer.Default.Equals(Model(id).GetSymbolInfo(id).Symbol, v)) continue;
+                if (id.Identifier.ValueText != v.Name || !SymbolEqualityComparer.Default.Equals(Model(id).GetSymbolInfo(id).Symbol, v)) continue;
                 for (var anc = id.Parent; anc != null && anc != fn; anc = anc.Parent)
                     if (anc is LambdaExpressionSyntax inner && IsHeapLambda(inner)) { result = true; break; }
                 if (result) break;
@@ -287,7 +287,7 @@ internal sealed partial class CEmitter
     {
         var v = Strip(value);
         if (v is IdentifierNameSyntax id && IsBorrowedParameter(Model(id).GetSymbolInfo(id).Symbol) && Escapes(local))
-            ReportOnce(at, $"keeping the borrowed delegate parameter '{id.Identifier.Text}' through the local '{local.Name}' (the caller's closure may live on its stack); mark the parameter [Owned]");
+            ReportOnce(at, $"keeping the borrowed delegate parameter '{id.Identifier.ValueText}' through the local '{local.Name}' (the caller's closure may live on its stack); mark the parameter [Owned]");
     }
 
     /// <summary>
@@ -504,7 +504,7 @@ internal sealed partial class CEmitter
         if (decl is VariableDeclaratorSyntax { Initializer: { } init } && !OwnedValue(v, init.Value)) return false;
         foreach (var u in fn.DescendantNodes().OfType<IdentifierNameSyntax>())
         {
-            if (u == at || u.Identifier.Text != v.Name || !SymbolEqualityComparer.Default.Equals(Model(u).GetSymbolInfo(u).Symbol, v)) continue;
+            if (u == at || u.Identifier.ValueText != v.Name || !SymbolEqualityComparer.Default.Equals(Model(u).GetSymbolInfo(u).Symbol, v)) continue;
             var other = OnOtherBranch(u, at);
             var capture = CaptureOf(u, fn);
             if (capture == CaptureKind.Kept) return false;   // captured by a stored closure or a local function: it may use it later
@@ -654,7 +654,7 @@ internal sealed partial class CEmitter
                 anyValue = !IsNullConstant(vd.Initializer.Value);
             }
             foreach (var set in fn.DescendantNodes().OfType<AssignmentExpressionSyntax>())
-                if (set.Left is IdentifierNameSyntax l && l.Identifier.Text == v.Name && SymbolEqualityComparer.Default.Equals(Model(l).GetSymbolInfo(l).Symbol, v))
+                if (set.Left is IdentifierNameSyntax l && l.Identifier.ValueText == v.Name && SymbolEqualityComparer.Default.Equals(Model(l).GetSymbolInfo(l).Symbol, v))
                 {
                     if (IsOwnedCompound(set, v)) { anyValue |= set.IsKind(SyntaxKind.AddAssignmentExpression) && !IsNullConstant(set.Right); continue; }
                     if (!set.IsKind(SyntaxKind.SimpleAssignmentExpression) || !OwnedValue(v, set.Right)) return;
@@ -664,7 +664,7 @@ internal sealed partial class CEmitter
         }
         foreach (var u in fn.DescendantNodes().OfType<IdentifierNameSyntax>())
         {
-            if (u.Identifier.Text != v.Name || !SymbolEqualityComparer.Default.Equals(Model(u).GetSymbolInfo(u).Symbol, v)) continue;
+            if (u.Identifier.ValueText != v.Name || !SymbolEqualityComparer.Default.Equals(Model(u).GetSymbolInfo(u).Symbol, v)) continue;
             if (CaptureOf(u, fn) == CaptureKind.Kept) return;   // captured by a stored closure: its frame owns it
             var node = ValueSite(u, out var parent);
             if (parent is AssignmentExpressionSyntax set && set.Left == node) continue;
@@ -884,7 +884,7 @@ internal sealed partial class CEmitter
         var freed = false;
         foreach (var id in f.Function.DescendantNodes().OfType<IdentifierNameSyntax>())
         {
-            if (id.Identifier.Text != v.Name || !SymbolEqualityComparer.Default.Equals(Model(id).GetSymbolInfo(id).Symbol, v)) continue;
+            if (id.Identifier.ValueText != v.Name || !SymbolEqualityComparer.Default.Equals(Model(id).GetSymbolInfo(id).Symbol, v)) continue;
             var node = ValueSite(id, out var parent);
             if (parent is AssignmentExpressionSyntax set && set.Left == id)
             {
@@ -1159,7 +1159,7 @@ internal sealed partial class CEmitter
     }
 
     private bool Reads(SyntaxNode n, ISymbol d) =>
-        n is IdentifierNameSyntax u && u.Identifier.Text == d.Name
+        n is IdentifierNameSyntax u && u.Identifier.ValueText == d.Name
         && SymbolEqualityComparer.Default.Equals(Model(u).GetSymbolInfo(u).Symbol?.OriginalDefinition, d.OriginalDefinition);
 
     private bool IsCompoundOn(SyntaxNode n, ISymbol d) =>
@@ -1192,9 +1192,9 @@ internal sealed partial class CEmitter
             // into temporaries in order (HeldCall, issue #175), so a += / -= they make cannot free the list being called.
             case InvocationExpressionSyntax inv when inv.Expression == outer:
                 return CallArgumentsOk(inv.ArgumentList, outer);
-            case MemberAccessExpressionSyntax { Name.Identifier.Text: "Invoke", Parent: InvocationExpressionSyntax inv2 } m when m.Expression == outer && inv2.Expression == m:
+            case MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Invoke", Parent: InvocationExpressionSyntax inv2 } m when m.Expression == outer && inv2.Expression == m:
                 return CallArgumentsOk(inv2.ArgumentList, outer);
-            case ConditionalAccessExpressionSyntax { WhenNotNull: InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax { Name.Identifier.Text: "Invoke" } } inv3 } ca when ca.Expression == outer:
+            case ConditionalAccessExpressionSyntax { WhenNotNull: InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax { Name.Identifier.ValueText: "Invoke" } } inv3 } ca when ca.Expression == outer:
                 return CallArgumentsOk(inv3.ArgumentList, outer);
             // A null test (d == null, d != null) or a delegate comparison (d == e, d != e): the built-in operator compares the pointer or
             // the entries while it runs and keeps nothing; the other operand must run no code, because C evaluates both in either order.
@@ -1672,7 +1672,7 @@ internal sealed partial class CEmitter
                         return null;
                 }
             case MethodKind.DelegateInvoke:
-                var callee = inv.Expression is MemberAccessExpressionSyntax { Name.Identifier.Text: "Invoke" } inva ? inva.Expression : inv.Expression;
+                var callee = inv.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Invoke" } inva ? inva.Expression : inv.Expression;
                 if (!IsSimple(callee) || Model(callee).GetSymbolInfo(callee).Symbol is IEventSymbol || !RunsNoCode(callee)) return null;
                 return Enumerable.Range(0, last).All(i => held.Contains(i) || RunsNoCode(args[i].Expression)) ? held : null;
             default:
@@ -1750,7 +1750,7 @@ internal sealed partial class CEmitter
     /// <summary><c>x?.Invoke(args)</c> on an event or a delegate whose type returns void.</summary>
     private string? ConditionalInvoke(ConditionalAccessExpressionSyntax ca)
     {
-        if (ca.WhenNotNull is not InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax { Name.Identifier.Text: "Invoke" } } inv) return null;
+        if (ca.WhenNotNull is not InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax { Name.Identifier.ValueText: "Invoke" } } inv) return null;
         if (Model(inv).GetSymbolInfo(inv).Symbol is not IMethodSymbol { MethodKind: MethodKind.DelegateInvoke } invoke) return null;
         if (Model(ca.Expression).GetSymbolInfo(ca.Expression).Symbol is IEventSymbol ev)
             return EventRaise(ev, ca.Expression, inv.ArgumentList, invoke, ca);
