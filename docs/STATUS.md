@@ -2675,12 +2675,12 @@ Open work as of 2026-12-30. The GitHub issues are the live list (the v1 tracker 
 - **v2 (#5):** RTG on a real card is not tried.
 
 **Small open issues**
-- **Emitter gaps reported as ES0099 (#96, #97, #98):** `string.LastIndexOf` with a start index (#96), `==` and `!=` on tuples (#97), `??` and `??=` on nullable value types (#98). #88 (optional arguments left out of a call) is done: PR #187 by an outside contributor, with the verbatim-name follow-up #216 (section "Optional arguments left out of a call").
+- **Emitter gaps reported as ES0099 (#96, #97, #98):** `string.LastIndexOf` with a start index (#96), `==` and `!=` on tuples (#97), `??` and `??=` on nullable value types (#98).
 - **Sample (#99):** a small clock window (`samples/clock`).
 - **Display design (not implemented):** [design/DISPLAY.md](design/DISPLAY.md) proposes logical coordinates with an integer scale, mode choice that follows the Workbench's monitor family, 256 colours with a shared palette, a gradient pen, window mode and multi-scale art. Nothing in it is built or verified; it waits for the maintainer's approval.
 - **Smaller follow-ups:** ReAction bindings (last, if at all); the chip budget report only covers constant sizes ([MEMORY.md](MEMORY.md)); source stepping on the Amiga is not planned (it would need a UAE fork).
 
-Done and no longer "next": the emulator side of the phase 1 gate (AROS replacement and Kickstart 3.1), the NuGet packages (on nuget.org since 0.1.1) and E# library packages (#31, with `esharp new --library`, precompiled binaries and the `.library` for m68k, AROS x86-64 and i386, AmigaOS 4 and MorphOS, #154), the card demo and rummy, BOOPSI, MUI and MUI custom classes (#40, #93), heap closures (#41), classes derived from platform classes (#42), os4 runs in the VM, morphos runs in its VM (#182), the `sdl` target, hosted AROS (x86-64 and i386), double buffering, local toolchains part 1 (#122).
+Done and no longer "next": the emulator side of the phase 1 gate (AROS replacement and Kickstart 3.1), the NuGet packages (on nuget.org since 0.1.1) and E# library packages (#31, with `esharp new --library`, precompiled binaries and the `.library` for m68k, AROS x86-64 and i386, AmigaOS 4 and MorphOS, #154), the card demo and rummy, BOOPSI, MUI and MUI custom classes (#40, #93), heap closures (#41), classes derived from platform classes (#42), os4 runs in the VM, morphos runs in its VM (#182), the `sdl` target, hosted AROS (x86-64 and i386), double buffering, local toolchains part 1 (#122), optional arguments left out of a call (#88: PR #187 by an outside contributor, verbatim-name follow-up #216; section "Optional arguments left out of a call").
 
 ## AmigaOS 4.1 VM runs (wave 7: `esharp run/test --target os4`)
 
