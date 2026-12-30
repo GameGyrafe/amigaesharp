@@ -2656,7 +2656,7 @@ Screenshot: [images/phase4-cards-a1200.png](images/phase4-cards-a1200.png) (Kick
 
 ## Next
 
-Open work as of 2026-12-29. The GitHub issues are the live list (the v1 tracker is #6, the v2 epic is #5); this section says what each open item waits for and does not record decisions that the issues do not.
+Open work as of 2026-12-30. The GitHub issues are the live list (the v1 tracker is #6, the v2 epic is #5); this section says what each open item waits for and does not record decisions that the issues do not.
 
 **Waiting on hardware or a person with a machine**
 - **Real hardware (#7, #100):** nothing has run on a real Amiga yet. The hardware test pack (`tools/hwpack`) is ready and was run complete in FS-UAE. #7 says the THEA1200 was due on 15 December 2026; no run on it is recorded here or in the issue, so it is still "not verified". #7 also holds the follow-up to take a crash address from a real machine and check that `esharp addr` maps it (samples/crash with `--args CRASH`). #100 asks anyone with an original, accelerated or FPGA A1200 to run the pack and report. PowerPC real hardware (AmigaOS 4, MorphOS) and native AROS PCs are not done either.
@@ -2675,7 +2675,7 @@ Open work as of 2026-12-29. The GitHub issues are the live list (the v1 tracker 
 - **v2 (#5):** RTG on a real card is not tried.
 
 **Small open issues**
-- **Emitter gaps reported as ES0099 (#96, #97, #98):** `string.LastIndexOf` with a start index (#96), `==` and `!=` on tuples (#97), `??` and `??=` on nullable value types (#98). Also open: #88 (a call that leaves out an optional argument emits C that gcc rejects).
+- **Emitter gaps reported as ES0099 (#96, #97, #98):** `string.LastIndexOf` with a start index (#96), `==` and `!=` on tuples (#97), `??` and `??=` on nullable value types (#98). #88 (optional arguments left out of a call) is done: PR #187 by an outside contributor, with the verbatim-name follow-up #216 (section "Optional arguments left out of a call").
 - **Sample (#99):** a small clock window (`samples/clock`).
 - **Display design (not implemented):** [design/DISPLAY.md](design/DISPLAY.md) proposes logical coordinates with an integer scale, mode choice that follows the Workbench's monitor family, 256 colours with a shared palette, a gradient pen, window mode and multi-scale art. Nothing in it is built or verified; it waits for the maintainer's approval.
 - **Smaller follow-ups:** ReAction bindings (last, if at all); the chip budget report only covers constant sizes ([MEMORY.md](MEMORY.md)); source stepping on the Amiga is not planned (it would need a UAE fork).
