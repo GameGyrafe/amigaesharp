@@ -2183,7 +2183,6 @@ Verified:
   - MUI 5 (muimaster 21.227), optional, the window has another layout: `--mui 5 --input "click 400,300;rel -47,-143;press;rel 116,77;press;rel -2,42;press;key 65;key 10;key 11;key 19;key 19;key 36;rel -98,190;press;rel 82,-331;press"`: "events: 1 Hello press(es), 2 slider change(s), last 43, 1 Return(s), list entry 1", 33 ok, 0 FAIL, mui: all ok. The narrow window scrolls its contents (about 22 pixels up) once the name field is used, so the list and Quit moves allow for that. The click did not put the cursor at the end of the text: the name line was "E# on M 1200UI" (cursor keys sent through XTEST did not move it). Not a wrapper fault: MUI got the text and the Return.
 
 Not verified:
-- MorphOS runs.
 - Real hardware. samples/mui is not in the hardware pack.
 - `Mui.Request` (a requester waits for the user: not in the self-test).
 - A button press driven by the program. MUIA_Pressed cannot be set, so buttons were only pressed by scripted clicks.
