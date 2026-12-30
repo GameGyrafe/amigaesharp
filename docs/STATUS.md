@@ -227,7 +227,7 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
 | interrupts | 14 ok | 14 ok, rc 0 | agree since issue #200 (the `[Interrupt]` servers through a 68k gate; 25 and 25 in 25 frames); before: 6 ok, the 8 `[Interrupt]` checks missing |
 | keys | 8 ok | 8 ok, rc 0 | agree; `run --input "click 960,540;...;key ..."` showed the keys reaching the program |
 | mainargs | 0 ok, rc 5 | 0 ok, rc 5 | agree with `--args 'ONE "two words" RC=5'`: 3 arguments, the quoted one kept together, return code 5 on both |
-| mui | 32 ok | 32 ok, rc 0 | agree: MorphOS's own MUI (muimaster.library 22.4) runs the wrappers; `run --args WAIT` (issue #209, the window's text is drawn: title, "Hello", "Quit", labels, list lines read at `--step 1`): `click 895,385;click 975,436;click 940,460;key 68;click 920,605;click 990,385` gave "events: 1 Hello press(es), 2 slider change(s), last 43, 1 Return(s), list entry 1" and "mui: all ok" (without the name click and key 68: 0 Return(s)) |
+| mui | 32 ok | 32 ok, rc 0 | agree: MorphOS's own MUI (muimaster.library 22.4) runs the wrappers; `run --args WAIT` (issue #209, the window's text is drawn: title, "Hello", "Quit", labels, list lines read at `--step 1`): `click 895,385;click 975,436;click 940,460;key 68;click 920,605;click 990,385` gave "events: 1 Hello press(es), 2 slider change(s), last 43, 1 Return(s), list entry 1" and "mui: all ok" (without the name click and key 68: 0 Return(s)); m68k with MUI 3.8 (FS-UAE, Kickstart 3.1 A1200, 2026-12-30, the AGENTS.md input line: Hello, slider page, name field with " 1200" typed and Return, list line 2, Quit): the same events line, "event: name: E# on MUI 1200", 33 ok, 0 FAIL, mui: all ok (see "MUI wrappers") |
 | muiclass | 26 ok | 26 ok, rc 0 | agree; `run --args "WAIT CLICKS"` (issue #209, window text drawn: "Custom classes" title, "Quit"): `click 850,560;down;rel -40,0;rel -40,0;up;click 1100,560;click 950,638` gave "level 6, slider 6, 2 click(s), 6 move(s); other graph 68, 1 click(s)", "ok a click reached a graph (MUIM_HandleEvent)", muiclass: all ok; m68k with MUI 3.8 (FS-UAE, Kickstart 3.1, the AGENTS.md input line): "level 20, slider 20, 2 click(s), 9 move(s); other graph 17, 1 click(s)", muiclass: all ok |
 | muicheck | 0 ok | 0 ok, rc 0 | prints `muimaster.library 22.4` (no ok lines by design) |
 | rtg | 7 ok | 7 ok, rc 0 | agree |
@@ -292,7 +292,7 @@ listed in the runner section below. `esharp test --target morphos --docker eshar
 - **Tests:** `dotnet test` 1061 passed, 4 skipped, 0 failed (before the new tests); the new `MorphOsSampleTests` (sound channel per voice on morphos and aros but not m68k/os4, the chipcheck and timing skips only on morphos) 6 passed. For #199: `dotnet test` 1072 passed, 4 skipped, 0 failed (the runner test now also checks `-audiodev none,id=snd0` and
   `-M pegasos2,audiodev=snd0`; a new `MorphOsSampleTests` case checks that only the morphos C has the repeat buffer). The C of `sound` for
   m68k, os4, aros, aros-i386 and sdl is byte for byte the same as before the change.
-- **Not run or not verified:** `fonts` and `textspeed` (issue #197; since run, see that section); the m68k comparison of the `mui` interactive run (click positions not found on m68k; not run); real hardware. The `[Interrupt]`
+- **Not run or not verified:** `fonts` and `textspeed` (issue #197; since run, see that section); real hardware. The m68k comparison of the `mui` interactive run is done (2026-12-30, the mui row of the table above). The `[Interrupt]`
   servers (#200) run (the interrupts row of the table above); `Requester.Show` on the Workbench screen (#201) works (the requester row of the table above) and the audio.device writes (#199) are fixed (above).
 
 ## MorphOS shared libraries: `.library` from E# for `--target morphos` (issue #182, step 4)
@@ -2175,13 +2175,18 @@ Verified:
     2. MUI 5, no end within 120 s: a "MUI warning" requester (seen on a screenshot) said the stack of 4096 bytes is below the recommended 32000 and waited for "Continue nevertheless" or "Exit immediately". The boot shell runs the program with its 4096 bytes. Now the startup sets `Stack` to the stack the program's icon asks for (EsStackSize, default 65536), as a start from Workbench would.
   - Re-run on the other MUI targets after the fix: `esharp test samples/mui --target os4` host 32 ok, OS4 32 ok, they agree; hosted AROS (`aros-hosted.sh mui --wait 0`) 32 ok, 0 traps, all ok.
   - A program started from a shell with the default stack of 4096 bytes would show that MUI 5 requester on a real Amiga too: start MUI programs from their icon or raise the shell's stack.
+- A1200, Kickstart 3.1 (40.069) in FS-UAE with Workbench 3.1 disk 2, the interactive run (2026-12-30; the steps of the MorphOS run, issue #182): `esharp run samples/mui --docker <image> --headless --model A1200 --kickstart <rom> --mui 3.8 --workbench <wb> --args WAIT --timeout 60 --input "click 400,300;rel -47,-158;press;rel 120,61;press;rel -8,39;press;key 65;key 10;key 11;key 19;key 19;key 36;rel -96,160;press;rel 92,-258;press"` (the AGENTS.md line; moves found by screenshot: the pointer starts at about 327,286 after `click 400,300`, and a `rel` of N moves it about 0.88 N display pixels). No run of small moves first was needed: the window is up when the input starts.
+  - MUI 3.8 (muimaster 19.35): Hello pressed, the slider paged from 42 to 43, " 1200" typed at the end of the name field and Return, list line 2 clicked, Quit. Output: "event: hello", "event: name: E# on MUI 1200", "event: quit", "events: 1 Hello press(es), 2 slider change(s), last 43, 1 Return(s), list entry 1", 33 ok, 0 FAIL, "mui: all ok", the run ends by itself.
+  - The same events line as the MorphOS run ("1 Hello press(es), 2 slider change(s), last 43, 1 Return(s), list entry 1"; MorphOS pressed Return without typing, so its name line has the unchanged text). For AmigaOS 4 and hosted AROS this file records the same events without the name field (Hello, slider 43, list line 2, Quit) but not their events line; the AmigaOS 4 run recorded 31 ok (not re-run here; the sample now prints 32 ok lines without WAIT and 33 with it, as on m68k). The two slider changes are the program's own set to 42 and the page to 43.
+  - List line 2 is the line the program already selected, so `list entry 1` alone does not show the click arrived: with the list click on line 3 (`rel -96,177;press;rel 92,-275;press` for the last two moves) the line is "... 1 Return(s), list entry 2", 33 ok, all ok.
+  - Screenshot before the last press (character map, `shotmap.py --step 1`): the status text reads "Hello, E# on MU", cut at the window's edge (the name handler's "Hello, <name>!"), the slider knob shows 43, the name field shows its text scrolled to the end with "1200", the list's second line is selected, and the pointer is on Quit.
+  - MUI 5 (muimaster 21.227), optional, the window has another layout: `--mui 5 --input "click 400,300;rel -47,-143;press;rel 116,77;press;rel -2,42;press;key 65;key 10;key 11;key 19;key 19;key 36;rel -98,190;press;rel 82,-331;press"`: "events: 1 Hello press(es), 2 slider change(s), last 43, 1 Return(s), list entry 1", 33 ok, 0 FAIL, mui: all ok. The narrow window scrolls its contents (about 22 pixels up) once the name field is used, so the list and Quit moves allow for that. The click did not put the cursor at the end of the text: the name line was "E# on M 1200UI" (cursor keys sent through XTEST did not move it). Not a wrapper fault: MUI got the text and the Return.
 
 Not verified:
-- MorphOS runs.
 - Real hardware. samples/mui is not in the hardware pack.
 - `Mui.Request` (a requester waits for the user: not in the self-test).
 - A button press driven by the program. MUIA_Pressed cannot be set, so buttons were only pressed by scripted clicks.
-- Typing into the string on a target (`OnAcknowledged` ran on the host only).
+- Typing into the string on a target other than m68k (`OnAcknowledged` with typed text ran on the host and on m68k with MUI 3.8 and 5 in FS-UAE; MorphOS pressed Return without typing).
 - Several windows.
 - Disposing a window while the application runs.
 - `MuiRectangle()` without `Gap`.
@@ -2197,7 +2202,7 @@ Also verified: `samples/muicheck` on the AmigaOS 4.1 VM (`--target os4`, MUI 5 i
 
 The startup replaces LIBS: with the Workbench disk's Libs before it adds MUI:Libs (with ADD, the boot's LIBS: on DH0: stayed first, and a program named like a LIBS: drawer, `mui`, hid MUI 3.8's external classes) and ends with `Stack <EsStackSize>` (the boot shell's 4096 bytes made MUI 5 stop on a "raise the stack size" requester). samples/mui opens its window with MUI 3.8 and 5 on Kickstart 3.1 and 3.0, see "MUI wrappers".
 
-Not verified: MUI preferences and patterns (none are saved in ENV:), registered MUI, MUI 4, a Workbench disk other than 3.0/3.1 disk 2, Windows or macOS (the fetch script needs bash, curl, sha256sum and docker), `--mui` with `--input` or screenshots.
+Not verified: MUI preferences and patterns (none are saved in ENV:), registered MUI, MUI 4, a Workbench disk other than 3.0/3.1 disk 2, Windows or macOS (the fetch script needs bash, curl, sha256sum and docker). `--mui` with `--input` and screenshots works (the interactive samples/mui run, "MUI wrappers").
 
 ## MUI custom classes (samples/muiclass, issue #93)
 
