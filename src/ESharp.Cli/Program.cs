@@ -21,7 +21,8 @@ Usage:
                                     EsOutputType AmigaLibrary: an Amiga shared library, its .fd file and C# binding; m68k, aros, os4)
   esharp run [path] [options]       Build for m68k and run it in FS-UAE (or --target sdl: run it through SDL;
                                     --target os4: run it in the AmigaOS 4.1 QEMU VM named by ESHARP_OS4_VM,
-                                    --target morphos: in the MorphOS QEMU VM named by ESHARP_MORPHOS_VM)
+                                    --target morphos: in the MorphOS QEMU VM named by ESHARP_MORPHOS_VM,
+                                    --target aros or aros-i386 --aros-vm: on native AROS in a QEMU PC VM)
   esharp assets [dir|assets.json] [--force]
                                     Convert PNGs to planar chip data: writes Assets.g.cs next to the manifest
                                     (only when stale; build and run do this automatically)
@@ -31,13 +32,18 @@ Usage:
   esharp test [path] [options]      Run the project on the host; with --target m68k --docker also on the Amiga (or
                                     --target os4 --docker also in the AmigaOS 4.1 VM, --target morphos --docker in the
                                     MorphOS VM, --target aros or aros-i386 also on
-                                    hosted AROS in Docker, or --target sdl --docker also through SDL, headless), and compare
+                                    hosted AROS in Docker (with --aros-vm: on native AROS in a QEMU PC VM), or --target sdl
+                                    --docker also through SDL, headless), and compare
   esharp os4vm check|start|install-hook|remove-hook [options]
                                     Helpers for the AmigaOS 4.1 QEMU VM in ESHARP_OS4_VM (python3; see the README.md
                                     in the os4vm folder next to esharp.dll)
   esharp morphosvm check|start|install-hook|remove-hook [options]
                                     Helpers for the MorphOS QEMU VM in ESHARP_MORPHOS_VM (python3; see the README.md
                                     in the morphosvm folder next to esharp.dll)
+  esharp arosvm check|fetch <x86_64|i386> [--archive <zip>]
+                                    The native AROS VM for --aros-vm: fetch downloads the pinned AROS pc nightly boot ISO
+                                    and makes its test copy in the cache (bash, curl, unzip, docker; the arosvm folder next
+                                    to esharp.dll); check says what is there
   esharp precompile <library dir> --dll <dll> --out <dir> [--targets <a;b>] [--docker [image]] [--image <target>=<image>]
                                     Build the precompiled per-target binaries of an E# library (esharp-bin/<target>/library.a
                                     and binary.json); the AmigaESharp.Sdk pack step runs this at dotnet pack (EsPrecompile)
@@ -71,7 +77,7 @@ Build options:
   --trace           Define TRACE: keep Trace.Write/Line/Value calls (serial output); without it they compile to nothing
   --from-source     Compile the E# library packages from their sources even where a precompiled binary for the target fits
 
-Run options (build options also apply; run is m68k, os4, morphos or sdl):
+Run options (build options also apply; run is m68k, os4, morphos, sdl, or aros/aros-i386 with --aros-vm):
   --headless        No window: run on a virtual display, print the program's output, exit
                     (sdl: SDL's offscreen video and dummy audio, inside the --docker image if given)
                     (os4 runs are always unattended: no window; --screenshot uses the QEMU monitor's
@@ -92,7 +98,10 @@ Run options (build options also apply; run is m68k, os4, morphos or sdl):
   --desktop         morphos only: the program is not started; the boot goes on to Ambient with the program and its icon on
                     the ESTEST CD, and the --input script (after SHOT, which comes before Ambient: start it with a sleep)
                     starts it by double-click; the run ends after the input and the --screenshot (no output is read)
-  --args <line>     Arguments for the program (Args.Count, Args.Get, Args.Value): ""SEED 42 AUTO"" (run: m68k, sdl, os4, morphos; test: the host and the target)
+  --aros-vm         aros, aros-i386: boot native AROS (the pinned pc nightly, esharp arosvm fetch) in QEMU instead of
+                    hosted AROS: a fresh boot from CD every run, unattended; --screenshot and --serial as for os4, no --input
+                    yet (ESHARP_AROS_VM names the cache folder; tools/arosvm/README.md)
+  --args <line>     Arguments for the program (Args.Count, Args.Get, Args.Value): ""SEED 42 AUTO"" (run: m68k, sdl, os4, morphos, aros --aros-vm; test: the host and the target)
   --input <script>  Headless only: after SHOT send mouse/keyboard input to the emulator (before the screenshot):
                     ""click X,Y;key 9;key 50+38"" with display pixels and X11 key codes, + holds keys (needs libXtst);
                     ""rel DX,DY"" moves, ""press"" clicks where the pointer is, ""down""/""up"" hold and release (a drag)
@@ -113,7 +122,9 @@ Test options (esharp test; a program prints ""ok NAME"" / ""FAIL NAME"" lines):
   With --target sdl it builds for sdl and runs it headless (in the --docker image if given) and compares the same way.
   With --target aros or aros-i386 it builds for that target (--docker: the toolchain image) and boots hosted AROS headless
   in the esharp-aros-hosted (or esharp-aros-hosted-i386) image, built from docker/aros-hosted in the E# repository;
-  --aros-image <image> names another. A ""Trap"" line in AROS's debug output counts as a failure.
+  --aros-image <image> names another. A ""Trap"" line in AROS's debug output counts as a failure. With --aros-vm it
+  boots native AROS in a QEMU PC VM instead (qemu-system-x86_64 or -i386; the program starts about 5 s after the QEMU
+  start under TCG; an AROS alert during the run counts as a failure).
   The target program's return code is shown (m68k, os4, morphos, aros: the shell's RC after it; sdl: the exit code) and
   fails the test when it is non-zero while the host returned 0.
   --args ""<line>"" gives the same argument line to the host run and the target run (split at spaces, ""quoted text"" kept).
@@ -145,6 +156,7 @@ Targets:
             "test" => Test(args.Skip(1).ToArray()),
             "os4vm" => VmHelper("os4vm", args.Skip(1).ToArray()),
             "morphosvm" => VmHelper("morphosvm", args.Skip(1).ToArray()),
+            "arosvm" => ArosVmHelper(args.Skip(1).ToArray()),
             "doctor" => Doctor.Run(args.Skip(1).ToArray()),
             "precompile" => Precompile.Run(args.Skip(1).ToArray()),
             "verify-package" => Precompile.Verify(args.Skip(1).ToArray()),
@@ -165,8 +177,9 @@ Targets:
         string model = "A1200";
         string? fsuae = null;
         bool amiga = false, sdl = false, os4 = false, morphos = false;
-        TargetInfo? aros = null;           // aros or aros-i386: hosted AROS in Docker
+        TargetInfo? aros = null;           // aros or aros-i386: hosted AROS in Docker, or native AROS in a QEMU PC VM (--aros-vm)
         string? arosImage = null;
+        var arosVm = false;
         var amigaOnly = new List<string>();   // options that only matter with --target m68k
         string path = ".";
         string? programArgs = null;
@@ -185,6 +198,7 @@ Targets:
                 case "--model" when i + 1 < args.Length: amigaOnly.Add("--model"); model = args[++i]; break;
                 case "--fsuae" when i + 1 < args.Length: amigaOnly.Add("--fsuae"); fsuae = args[++i]; break;
                 case "--aros-image" when i + 1 < args.Length: arosImage = args[++i]; break;
+                case "--aros-vm": arosVm = true; break;
                 case "--target" when i + 1 < args.Length:
                     var t = args[++i];
                     if (TestTargetError(t) is { } targetError) return Fail(targetError);
@@ -213,6 +227,7 @@ Targets:
         if (Os4Vm.ProgramArgsError(programArgs) is { } testArgsError) return Fail(testArgsError);
         if ((muiOption ?? workbenchOption) != null && (sdl || os4 || morphos || aros != null)) return Fail(MuiTargetError(sdl ? "sdl" : os4 ? "os4" : morphos ? "morphos" : aros!.Name));
         if (arosImage != null && aros == null) return Fail("--aros-image is for --target aros or aros-i386 (the hosted AROS image to run in)");
+        if (ArosVmOptionError(arosVm, aros, arosImage) is { } arosVmError) return Fail(arosVmError);
         string? muiDrawer = null, workbench = null;
         if (amiga && MuiDrawer(muiOption, workbenchOption, out muiDrawer, out workbench) is { } testMuiError) return Fail(testMuiError);
         if (SyncAssets(path) is { } assetError) return Fail(assetError);
@@ -309,7 +324,18 @@ Targets:
             if (!CompareWithHost(hostReport, host.Exit, TestReport.Parse(output), "MorphOS", info.ReturnCode)) failed = true;
         }
 
-        if (aros != null)
+        if (aros != null && arosVm)
+        {
+            Console.WriteLine($"\nAROS ({aros.Name}, native pc-{ArosVm.Arch(aros)} in a QEMU PC VM):");
+            buildArgs.Insert(0, path);
+            var rc = Build(buildArgs.ToArray(), out var exe);
+            if (rc != 0 || exe == null) return Fail($"{aros.Name} build failed");
+            var run = ArosVm.Run(exe, aros, TimeSpan.FromSeconds(timeout), DockerImage(buildArgs, aros), null, programArgs: programArgs,
+                localCc: LastLocalCompiler, localSysroot: LastLocalSysroot);
+            if (run.Exit != 0) return Fail("the native AROS run failed (see above)");
+            if (!CompareWithHost(hostReport, host.Exit, TestReport.Parse(run.Output), "AROS", run.ReturnCode, run.Traps)) failed = true;
+        }
+        else if (aros != null)
         {
             var image = arosImage ?? ArosHosted.DefaultImage(aros);
             Console.WriteLine($"\nAROS ({aros.Name}, hosted {ArosHosted.Arch(aros)} in {image}):");
@@ -439,6 +465,35 @@ Targets:
         }
     }
 
+    /// <summary>`esharp arosvm check|fetch`: the cache of the native AROS VM (tools/arosvm/fetch-aros.sh, shipped next to the CLI).</summary>
+    private static int ArosVmHelper(string[] args)
+    {
+        const string usage = "usage: esharp arosvm check | fetch <x86_64|i386> [--archive <AROS-...-boot-iso.zip>]";
+        if (args.Length == 1 && args[0] == "check")
+        {
+            foreach (var t in new[] { Targets.Aros, Targets.ArosI386 })
+            {
+                var dir = ArosVm.FindVm(Environment.GetEnvironmentVariable, t, out var error);
+                Console.WriteLine($"{t.Name} (pc-{ArosVm.Arch(t)}): " + (dir == null ? error : $"{Path.Combine(dir, ArosVm.IsoName)} ({ArosVm.Pin(dir) ?? "no pin.txt"})") +
+                                  $"; {ArosVm.QemuBinary(t)} " + (Os4Vm.FindOnPath(ArosVm.QemuBinary(t)) != null ? "found" : "not found"));
+            }
+            return 0;
+        }
+        if (args.Length < 2 || args[0] != "fetch" || args[1] is not ("x86_64" or "i386")) return Fail(usage);
+        var script = Path.Combine(AppContext.BaseDirectory, "arosvm", "fetch-aros.sh");
+        if (!File.Exists(script)) return Fail($"missing {script}; reinstall AmigaESharp.Tool");
+        var psi = new ProcessStartInfo("bash") { UseShellExecute = false };
+        psi.ArgumentList.Add(script);
+        foreach (var a in args.Skip(1)) psi.ArgumentList.Add(a);
+        try
+        {
+            using var p = Process.Start(psi)!;
+            p.WaitForExit();
+            return p.ExitCode;
+        }
+        catch (System.ComponentModel.Win32Exception) { return Fail("bash not found; esharp arosvm fetch needs bash, curl, unzip and docker"); }
+    }
+
     private static long? ParseSize(string text)
     {
         var t = text.Trim().ToLowerInvariant();
@@ -462,6 +517,16 @@ Targets:
 
     /// <summary>The local compiler the last <see cref="Build"/> used (null for a Docker build), for helpers built alongside (os4 estype).</summary>
     internal static string? LastLocalCompiler;
+
+    /// <summary>The sysroot that local compiler used (AROS), for the same helpers.</summary>
+    internal static string? LastLocalSysroot;
+
+    /// <summary>Why --aros-vm cannot be used with these options, or null.</summary>
+    internal static string? ArosVmOptionError(bool arosVm, TargetInfo? aros, string? arosImage) =>
+        !arosVm ? null
+        : aros == null ? "--aros-vm is for --target aros or aros-i386 (native AROS in a QEMU PC VM)"
+        : arosImage != null ? "--aros-vm and --aros-image do not go together: --aros-image names the hosted AROS image, --aros-vm runs native AROS in a QEMU PC VM"
+        : null;
 
     /// <summary>Gives the linker map the exe's name; with no map from this link, an earlier build's <c>&lt;exe&gt;.map</c> is deleted so addr never reads it.</summary>
     internal static int MoveLinkMap(string outDir, string exe)
@@ -487,6 +552,7 @@ Targets:
         string? cc = null, cflags = null, docker = null, toolchain = null, sysrootOption = null;
         bool anyVersion = false;
         LastLocalCompiler = null;
+        LastLocalSysroot = null;
         var passthrough = new List<string>();   // the options a library this program uses is built with too
 
         for (var i = 0; i < args.Length; i++)
@@ -662,6 +728,7 @@ Targets:
                 return Fail(versionError);
             if (choice.Source != "PATH") Console.WriteLine($"Compiler {cc} (from {choice.Source})");
             LastLocalCompiler = cc;
+            LastLocalSysroot = sysroot;
         }
         else
         {
@@ -860,7 +927,7 @@ Targets:
         string? programArgs = null;
         string? muiOption = null, workbenchOption = null;
         string? filesOption = null;
-        bool desktop = false;
+        bool desktop = false, arosVm = false;
         var buildArgs = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
@@ -869,6 +936,7 @@ Targets:
                 case "--headless": headless = true; break;
                 case "--files" when i + 1 < args.Length: filesOption = args[++i]; break;
                 case "--desktop": desktop = true; break;
+                case "--aros-vm": arosVm = true; break;
                 case "--mui" when i + 1 < args.Length: muiOption = args[++i]; break;
                 case "--workbench" when i + 1 < args.Length: workbenchOption = args[++i]; break;
                 case "--args" when i + 1 < args.Length: programArgs = args[++i]; break;
@@ -915,9 +983,22 @@ Targets:
                 files: filesOption == null ? null : Path.GetFullPath(filesOption), desktop: desktop);
             return exit;
         }
+        if (targetName is "aros" or "aros-i386" && arosVm)
+        {
+            var arosTarget = Targets.Find(targetName)!;
+            if (Os4Vm.ProgramArgsError(programArgs) is { } arosArgsError) return Fail(arosArgsError);
+            if (input != null) return Fail("--input is not supported with --aros-vm yet (screenshots are: --screenshot)");
+            var arosRc = Build(buildArgs.ToArray(), out var arosExe);
+            if (arosRc != 0 || arosExe == null) return arosRc;
+            var result = ArosVm.Run(arosExe, arosTarget, TimeSpan.FromSeconds(timeout), DockerImage(buildArgs, arosTarget), screenshot, serial, programArgs: programArgs,
+                localCc: LastLocalCompiler, localSysroot: LastLocalSysroot);
+            if (result.Exit == 0 && result.ReturnCode is { } arosCode and not 0) Console.Error.WriteLine($"esharp: the program returned {arosCode}");
+            return result.Exit;
+        }
+        if (arosVm) return Fail("--aros-vm is for --target aros or aros-i386 (native AROS in a QEMU PC VM)");
         if (targetName != "m68k")
             return Fail("run uses FS-UAE, which emulates 68k Amigas only, an AmigaOS 4.1 QEMU VM (--target os4, ESHARP_OS4_VM), a MorphOS QEMU VM (--target morphos, ESHARP_MORPHOS_VM), or SDL on this machine; use --target m68k, os4, morphos or sdl" +
-                (targetName is "aros" or "aros-i386" ? " (AROS: esharp test --target " + targetName + " runs it on hosted AROS; tools/aros-hosted/aros-hosted.sh in the E# repository adds screenshots and input)" : ""));
+                (targetName is "aros" or "aros-i386" ? " (AROS: add --aros-vm to run it on native AROS in a QEMU PC VM; esharp test --target " + targetName + " runs it on hosted AROS; tools/aros-hosted/aros-hosted.sh in the E# repository adds screenshots and input)" : ""));
 
         if (kickstart != null)
         {

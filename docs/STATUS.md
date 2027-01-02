@@ -10,6 +10,68 @@ The minimum system is now an **Amiga 1200: 68020, AGA, 2 MB chip RAM, Kickstart 
 - **Kept on purpose:** `HasAga()` and `HasRtg()` with their fallbacks. A classic A1200 always has AGA, but PowerPC, RTG-only and AROS targets may not, so the checks stay as the portable way to ask. **Not yet done:** using 68020 instructions deliberately and AROS (a new target, untested).
 - Verified after the change: all 17 samples built with `-m68020` and run on Kickstart 3.1 (A1200) in FS-UAE: 300 `ok` lines, no `FAIL` (the script shows only the last 25 lines of each sample, so long ones are truncated), 136 unit tests pass. Not verified: PowerPC, real hardware, a 68000/Kickstart 2.04 run (no longer supported).
 
+## Native AROS in a QEMU PC VM: `--aros-vm` (issue #222)
+
+All of this ran on the dev host only (2027-01-02), in QEMU 10.2 with software emulation (TCG; `/dev/kvm` was not usable
+there), never on a real PC. The `aros` and `aros-i386` targets without `--aros-vm` run on hosted AROS as before; that path is
+unchanged.
+
+- **Runner (new):** `esharp run|test --target aros --aros-vm` boots native AROS pc-x86_64 in `qemu-system-x86_64`, and
+  `--target aros-i386 --aros-vm` pc-i386 in `qemu-system-i386` (`src/ESharp.Cli/ArosVm.cs`, [tools/arosvm](../tools/arosvm/README.md)).
+  The boot image is a test copy of a pinned AROS nightly boot ISO, made once per user by `tools/arosvm/fetch-aros.sh x86_64|i386`
+  (or `esharp arosvm fetch`) in `${XDG_CACHE_HOME:-~/.cache}/esharp/arosvm` (`ESHARP_AROS_VM`): the download is checked by
+  sha256, then `xorriso` (in a throwaway container of the pinned Debian image) writes the copy with the ISO's first boot entry
+  plus `debug=serial` and no menu wait, and a hook in `S:User-Startup`. Nothing of AROS is in the repository. Every run boots
+  that copy from a read-only CD with a second CD `ESTEST:` (the program, `autorun`, `estype`); the hook runs `ESTEST:autorun`
+  before Wanderer, the program's output goes to `RAM:` and `estype FOLLOW` copies each line to the kernel debug output, which
+  goes to the serial port; the return code follows the program. There is no hard disk, so nothing is written and no overlay is
+  needed. `--screenshot` saves a QMP screendump after `SHOT`, `--serial` the kernel and Trace lines; an AROS alert during the run
+  counts as a failure in `esharp test`. One run at a time (a lock, a check for a running QEMU on the cache, the pid file of the
+  other VM runners). `esharp doctor` and `esharp arosvm check` show the cache. Not there yet: `--input`, `--files`, a Wanderer start.
+- **Pins:** the nightly 20270101 for both ports: `AROS-20270101-pc-x86_64-boot-iso.zip` sha256
+  `a17fa9d80e2fafea45ad6a182da0f5a14896fae92c3361de84f2f73fda6ce6be` and `AROS-20270101-pc-i386-boot-iso.zip` sha256
+  `a29fe511507252b29641d39175c2161810773dc631f43f511833aae8b2779b58` (SourceForge's MD5 files matched too). It is not the
+  hosted pins' date: on 2027-01-02 the SourceForge `nightly2` folder kept only 20261224 to 20270101, and only 20270101 had the pc
+  ISOs. The programs built by the pinned toolchains (the `x86_64-aros-gcc` 9.1.0 of the Amiga toolchain image, the `i386-aros-gcc`
+  6.5.0 of `esharp-aros-i386`) ran on it unchanged. `fetch-aros.sh --archive <zip>` takes a kept copy once it is rotated out.
+- **Boot time under TCG:** the program starts 4 to 5 s after the QEMU start (the runner prints it), on both ports; a whole
+  `esharp test` of a pure sample (host run, AROS build, boot, run, quit) took 10 to 11 s.
+- **`esharp test --aros-vm` results, pc-x86_64** (`--docker esharp-amiga-toolchain`), the same ok lines as the host, return code 0,
+  no alert: language 39 ok, linq 37, objects 24 (also with `--args "SEED=42 auto"`), patterns 23, closures 38, collections 20,
+  generics 24, inherit 24, lambdas 16, operators 20, properties 18, refs 18, names 12, dates 19, iff 34 (the E# reader and
+  writer: no `iffparse.library` on the CD was checked for), memory 19, phase2 32, screen 23 (the card blit pixel for pixel),
+  sound 21, controls 12 (after the sample change below). `retcode --args TARGETRC=5` fails as it should ("AROS returned 5, the
+  host 0"). **pc-i386** (`--docker esharp-aros-i386`): language 39, linq 37, objects 24, patterns 23, closures 38, inherit 24,
+  lambdas 16, refs 18, iff 34, controls 12, screen 23, sound 21, memory 19, all as the host.
+- **amigalibdemo on pc-x86_64** (the E# library in `ESTEST:Libs`, added to `LIBS:`): 34 ok, 2 FAIL, return code 10. The two
+  FAILs are the exact free-memory checks "all memory back after the expunge" and "all memory back after the delayed expunge":
+  after the expunge about 297 KB more memory was free than before (1039240912, then 1039538016), so the memory flush freed more
+  than the library gave back (a leak would show less), and the run's output file in `RAM:` changes between the two
+  measurements, as with the MorphOS runner, where the sample skips these checks. The sample was not changed; the other 34
+  (two openers with their own data, every function, expunge, reload, open count) pass.
+- **controls (sample change):** native AROS's lowlevel.library takes a forced port type but then reads the port as "not
+  available" (kind 0; no joystick in the VM), as AmigaOS 4 does; the two checks that read the forced kind back failed. The
+  sample's `KindOrNotAvail` now accepts that answer on AROS too (`#if PPC || AROS`, with a note line); hosted AROS refuses the
+  forced type, so it never gets there.
+- **Graphics (bonus):** `cards` runs its self-checks: pc-x86_64 16 ok (with the high-resolution card pixel for pixel, as on hosted
+  AROS), pc-i386 15 ok (no high-resolution mode there, so the 2x2 fallback art; that check does not run); the five click checks
+  stay host-only without `--input`, so `esharp test` reports them missing. Screenshots (read with the character map): on pc-x86_64
+  the display is 1280x800 and cards' 640x400 screen sits in its top-left corner (green table, three cards, the card back, the
+  Higher and Lower buttons); on pc-i386 the display is 640x480 with the same picture in 640x400 (a reduced palette: the
+  colours differ by a step). `gui` on pc-x86_64 opens its GadTools window on a 1280x800 Workbench screen (title bar, the string
+  gadget with its label, the Hello button and the text line are drawn; Wanderer is not running yet, so the screen is grey) and
+  then waits for a click that cannot come without `--input`, so the run ends at the timeout (2 ok before that).
+- **A crash seen and fixed in the harness:** `estype`, built with the usual C startup code, crashed in one boot out of four when
+  started with `Run` (an "Illegal address access" alert in exec's `RemHead` at the start of the process, before it sent a line).
+  It now has its own entry point, no C library, and reads its arguments with `ReadArgs`; in 17 loop boots and about 40 CLI runs
+  since, no alert came. The cause inside AROS was not looked for.
+- **Verified:** the unit tests (`ArosVmTests`: cache folder, QEMU command line, `autorun`, the serial parse with kernel lines, the
+  alert count, the CD images, the option checks, and `estype.c` itself run on the host C compiler against stand-ins for the AROS
+  calls), and `ESHARP_AROS_VM_TESTS=1 dotnet test --filter ArosVmTests` (boots pc-x86_64: output, `SHOT` and a later line,
+  return code 5, the Trace line in the serial file, a screenshot; 8 s). **Not verified:** real PC hardware, KVM (`-accel kvm` is used
+  when `/dev/kvm` opens; only TCG ran), the EFI boot of the ISO (the test copy keeps only its BIOS boot entry), amigalibdemo on pc-i386, MUI (Zune), boopsi, requesters, `--input`, the samples not listed above, and a
+  local (non-Docker) AROS toolchain building `estype`.
+
 ## Optional arguments left out of a call (issue #88)
 
 - **What was wrong.** C has no default arguments, and a call that left out optional arguments (`F()` for `F(int n = 5)`) passed too few arguments in C. An implicit `base()` call to a constructor whose parameters are all optional was ES0099 (#87).
@@ -2676,7 +2738,7 @@ Open work as of 2026-12-30. The GitHub issues are the live list (the v1 tracker 
 - **ARiAOS4 (#212):** a watch item. Its images are not public yet (the project's own claim, not verified by us); nothing to do until they are, then the os4 sample tests on it and a look at an ARM target if an SDK and toolchain appear (an ARM target needs the maintainer's decision).
 
 **Done for now (no open issue): AROS and sdl**
-- Hosted AROS x86-64 and i386 run the samples through `esharp test --target aros|aros-i386` and `tools/aros-hosted`; the `sdl` target runs headless and under Xvfb. Open there: native AROS PCs and a PC VM (not run), and macOS and Windows for sdl (#156, #11).
+- Hosted AROS x86-64 and i386 run the samples through `esharp test --target aros|aros-i386` and `tools/aros-hosted`; native AROS pc-x86_64 and pc-i386 run them in a QEMU PC VM with `--aros-vm` (#222, "Native AROS in a QEMU PC VM"; open there: `--input`, the GUI samples, real PCs); the `sdl` target runs headless and under Xvfb. Open there: macOS and Windows for sdl (#156, #11).
 - **v2 (#5):** RTG on a real card is not tried.
 
 **Small open issues**

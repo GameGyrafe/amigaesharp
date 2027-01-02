@@ -20,12 +20,13 @@ public static class Program
     }
 
     // On AmigaOS 4 lowlevel.library accepts a forced port type but, with no pad or joystick attached (as in a VM),
-    // ReadJoyPort answers JP_TYPE_NOTAVAIL: the documented "nothing usable here" result, not an E# failure. Classic
-    // Amigas, AROS and the host must report the forced kind exactly.
+    // ReadJoyPort answers JP_TYPE_NOTAVAIL: the documented "nothing usable here" result, not an E# failure. Native AROS in
+    // a QEMU PC VM does the same (seen with the pc-x86_64 nightly 20270101: Force succeeds, the kind reads 0); hosted AROS
+    // refuses the forced type instead, so it never gets here. Classic Amigas and the host must report the forced kind exactly.
     static bool KindOrNotAvail(int wanted)
     {
         int kind = Joystick.Kind(1);
-#if PPC
+#if PPC || AROS
         if (kind == Joystick.KindNone)
         {
             Dos.PutStr("note: lowlevel reports port 1 as not available (no device attached); the forced kind cannot be read back\n");

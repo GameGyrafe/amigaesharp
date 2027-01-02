@@ -127,6 +127,13 @@ public static class Doctor
         lines.Add("  OS4 VM (os4 run/test): " + (vm == null ? vmError : "ESHARP_OS4_VM set up") + "; qemu-system-ppc " + (qemu != null ? "found" : "not found"));
         var mosVm = MorphOsVm.FindVm(p.Env("ESHARP_MORPHOS_VM"), out var mosError);
         lines.Add("  MorphOS VM (morphos run/test): " + (mosVm == null ? mosError : "ESHARP_MORPHOS_VM set up") + "; qemu-system-ppc " + (qemu != null ? "found" : "not found"));
+        foreach (var t in new[] { ESharp.Compiler.Targets.Aros, ESharp.Compiler.Targets.ArosI386 })
+        {
+            var arosVm = ArosVm.FindVm(p.Env, t, out var arosVmError);
+            var arosQemu = Toolchain.FindOnPath(ArosVm.QemuBinary(t), p.Env, p.Os);
+            lines.Add($"  Native AROS VM ({t.Name} run/test --aros-vm): " + (arosVm == null ? arosVmError : $"{ArosVm.IsoName} in {arosVm}") +
+                      $"; {ArosVm.QemuBinary(t)} " + (arosQemu != null ? "found" : "not found"));
+        }
         foreach (var img in new[] { ArosHosted.ImageX86_64, ArosHosted.ImageI386 })
             lines.Add($"  Hosted AROS ({(img == ArosHosted.ImageI386 ? "aros-i386" : "aros")} test): " + (!dockerOk ? $"{img} (no Docker)"
                 : Image(img) ? $"{img} present" : $"{img} not present (docker build {(img == ArosHosted.ImageI386 ? "--build-arg AROS_ARCH=i386 " : "")}-t {img} docker/aros-hosted, in the E# repository)"));
