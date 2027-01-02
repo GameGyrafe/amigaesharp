@@ -990,6 +990,8 @@ esharp run samples/gui --target morphos --docker esharp-amiga-toolchain --input 
 esharp test samples/language --target sdl --docker esharp-sdl                  # host and SDL (headless in the image)
 esharp test samples/language --target aros --docker esharp-amiga-toolchain     # host and hosted AROS x86-64 (esharp-aros-hosted image)
 esharp test samples/language --target aros-i386 --docker esharp-aros-i386      # host and hosted AROS i386 (esharp-aros-hosted-i386 image)
+esharp test samples/language --target aros --aros-vm --docker esharp-amiga-toolchain   # host and native AROS pc-x86_64 in a QEMU PC VM (esharp arosvm fetch x86_64 first)
+esharp run samples/cards --target aros-i386 --aros-vm --docker esharp-aros-i386 --screenshot shot.png   # native AROS pc-i386: a screendump after SHOT
 esharp test samples/retcode --target m68k --docker <image> --args TARGETRC=5   # fails on purpose: the target returns 5, the host 0
 esharp run samples/cards --target sdl --docker esharp-sdl                      # a window on this desktop (no --headless)
 tools/aros-hosted/aros-hosted.sh cards --docker esharp-aros-hosted --shot shot.png --input "click 400,300"   # hosted AROS (needs a --target aros build)
@@ -1001,7 +1003,8 @@ tools/aros-hosted/aros-hosted.sh cards --docker esharp-aros-hosted --shot shot.p
   exit code) and fails when it is non-zero while the host returned 0. On hosted AROS a `Trap` line in AROS's debug output is a
   failure too. `--target aros` and `aros-i386` boot hosted AROS headless in the `esharp-aros-hosted` / `esharp-aros-hosted-i386`
   image (built from `docker/aros-hosted` in the repository; `--aros-image <image>` names another); `--docker` is the build's
-  toolchain image as usual. `--target morphos` boots the MorphOS VM in `ESHARP_MORPHOS_VM` (below).
+  toolchain image as usual. With `--aros-vm` they boot native AROS in a QEMU PC VM instead (below); there an AROS alert during
+  the run is a failure. `--target morphos` boots the MorphOS VM in `ESHARP_MORPHOS_VM` (below).
 - `--input` scripts: `click X,Y;key 9;key 50+38` with display pixels and X11 key codes (`+` holds keys; needs libXtst),
   `rel DX,DY` moves, `press` clicks where the pointer is, `down`/`up` hold and release (a drag). On `os4` the QEMU monitor sends
   the input and `key N` is an Amiga raw code; on `morphos` QMP sends it to a USB tablet (`click X,Y` goes straight to the pixel;
@@ -1043,6 +1046,15 @@ lacks it. The VM and its MorphOS files are yours and stay in their own directory
 **Hosted AROS.** `tools/aros-hosted/aros-hosted.sh <sample> --docker esharp-aros-hosted [--shot f] [--input ...] [--wait n]
 [--log]` runs an `aros` (or, with `--arch i386`, `aros-i386`) build on hosted AROS under Xvfb, on a fresh copy of the image's
 AROS tree per run. AROS is open source; this is the one place where no AmigaOS file is needed.
+
+**Native AROS (QEMU PC).** `--target aros --aros-vm` (or `aros-i386 --aros-vm`) boots native AROS, the PC port with its own
+drivers, in `qemu-system-x86_64` (or `qemu-system-i386`) for `esharp run` and `esharp test`. `esharp arosvm fetch x86_64` (and
+`i386`) downloads the pinned AROS pc nightly boot ISO once, checks its sha256 and makes a test copy of it in a per-user cache
+(`ESHARP_AROS_VM`, default `~/.cache/esharp/arosvm`; it needs curl, unzip and Docker); `esharp arosvm check` says what is there.
+Every run is a fresh boot of that copy with the program on a second CD, and it starts by itself (about 5 s after QEMU under
+software emulation, no KVM needed). `--screenshot` saves the display after `SHOT`, `--serial` the kernel and Trace lines; there is no
+`--input` yet. AROS is open source, but the ISO is still only fetched, never committed or shipped.
+[tools/arosvm/README.md](../tools/arosvm/README.md) says how it works. Real PC hardware is not verified.
 
 **SDL.** `--target sdl` builds for a Linux x86-64 desktop with SDL 3 linked statically (in the `esharp-sdl` image) and runs it
 headless (SDL's offscreen video and dummy audio) or in a window; `ESHARP_SCALE=n` sets the window scale. macOS and Windows
@@ -1154,12 +1166,13 @@ the Grim Reaper's `Function()+0x…`; every build writes `obj/<target>/<name>.ma
 ```
 esharp new [--library] <name> [--source [dir] | --package [version]]   new hello-world project (csproj, .vscode); --library: an E# library with a demo program and a local feed
 esharp build [path] [options]      check the subset, emit C, run the target C compiler (an EsOutputType AmigaLibrary project: a .library, .fd and binding)
-esharp run [path] [options]        build and run (m68k in FS-UAE, os4 and morphos in their VMs, sdl on the desktop)
+esharp run [path] [options]        build and run (m68k in FS-UAE, os4 and morphos in their VMs, aros/aros-i386 with --aros-vm in a QEMU PC VM, sdl on the desktop)
 esharp test [path] [options]       run on the host; with --target m68k|os4|morphos|aros|aros-i386|sdl also on the target, and compare
 esharp assets [dir|assets.json] [--force]   PNG, ILBM and WAV to Assets.g.cs
 esharp addr <exe | dir> [<where>] [--target <t>] [--docker [image] | --toolchain <dir>]   crash address to C# file:line
 esharp os4vm check|start|install-hook|remove-hook   AmigaOS 4.1 QEMU VM helpers
 esharp morphosvm check|start|install-hook|remove-hook   MorphOS QEMU VM helpers
+esharp arosvm check|fetch <x86_64|i386> [--archive <zip>]   the native AROS VM's ISO cache (--aros-vm)
 esharp precompile <library dir> --dll <dll> --out <dir> [--targets <a;b>] [--docker [image]] [--image <t>=<image>]   an E# library's per-target binaries (run by dotnet pack)
 esharp verify-package <nupkg | folder> [--docker [image]] [--image <t>=<image>]   rebuild a package's binaries from its sources and compare the bytes
 esharp doctor [--target <name> [--toolchain <dir>]]   what builds and runs here: Docker images, local toolchains, emulators
@@ -1178,5 +1191,6 @@ esharp --version
 | `tools/mui` | fetch classic MUI into a per-user cache |
 | `tools/os4vm` | the AmigaOS 4.1 VM helpers |
 | `tools/morphosvm` | the MorphOS VM helpers |
+| `tools/arosvm` | the native AROS VM: fetch and remaster the pinned nightly ISO, the estype helper |
 | `tools/package-smoke.sh` | install the packed tool from a folder feed and exercise it |
 | `tools/local-toolchain/compare.sh` | copy the m68k toolchain out of the pinned image, build samples with `--toolchain` and with `--docker`, compare the bytes (also in CI) |

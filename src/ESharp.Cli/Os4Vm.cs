@@ -141,9 +141,10 @@ public static class Os4Vm
         return a;
     }
 
-    /// <summary>PIDs of running qemu-system-ppc processes that use the VM directory (one VM at a time).</summary>
-    public static List<int> RunningVms(string vm)
+    /// <summary>PIDs of running QEMU processes (qemu-system-ppc unless <paramref name="qemuNames"/> says otherwise) that use the VM directory (one VM at a time).</summary>
+    public static List<int> RunningVms(string vm, params string[] qemuNames)
     {
+        if (qemuNames.Length == 0) qemuNames = new[] { "qemu-system-ppc" };
         var pids = new List<int>();
         if (!Directory.Exists("/proc")) return pids;
         foreach (var dir in Directory.EnumerateDirectories("/proc"))
@@ -152,7 +153,7 @@ public static class Os4Vm
             try
             {
                 var args = File.ReadAllText(Path.Combine(dir, "cmdline")).Split('\0');
-                if (args.Length == 0 || Path.GetFileName(args[0]) != "qemu-system-ppc") continue;
+                if (args.Length == 0 || !qemuNames.Contains(Path.GetFileName(args[0]))) continue;
                 string? cwd = null;
                 try { cwd = new DirectoryInfo(Path.Combine(dir, "cwd")).LinkTarget; } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 if (cwd == vm || args.Any(x => x.Contains(vm, StringComparison.Ordinal))) pids.Add(pid);
@@ -330,11 +331,12 @@ public static class Os4Vm
 
     /// <summary>
     /// The pid file written by a run holds the qemu pid and the work dir. If that qemu is still alive and really is a
-    /// qemu-system-ppc using that work dir (so a reused pid is never touched), a previous esharp was killed without cleaning
-    /// up: kill that one process and remove the work dir. Returns true when something was reaped.
+    /// qemu-system-ppc (or one of <paramref name="qemuNames"/>) using that work dir (so a reused pid is never touched), a previous
+    /// esharp was killed without cleaning up: kill that one process and remove the work dir. Returns true when something was reaped.
     /// </summary>
-    public static bool ReapStale(string pidFile, string workPrefix = "esharp-os4-")
+    public static bool ReapStale(string pidFile, string workPrefix = "esharp-os4-", params string[] qemuNames)
     {
+        if (qemuNames.Length == 0) qemuNames = new[] { "qemu-system-ppc" };
         try
         {
             if (!File.Exists(pidFile)) return false;
@@ -345,7 +347,7 @@ public static class Os4Vm
                 try
                 {
                     var args = File.ReadAllText($"/proc/{pid}/cmdline").Split('\0');
-                    if (Path.GetFileName(args[0]) == "qemu-system-ppc" && args.Any(a => a.Contains(lines[1], StringComparison.Ordinal)))
+                    if (qemuNames.Contains(Path.GetFileName(args[0])) && args.Any(a => a.Contains(lines[1], StringComparison.Ordinal)))
                     {
                         using var p = Process.GetProcessById(pid);
                         p.Kill();

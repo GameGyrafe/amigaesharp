@@ -336,7 +336,7 @@ public static class MorphOsVm
         }
     }
 
-    private static bool SaveScreen(string qmpPath, string ppm, string png)
+    internal static bool SaveScreen(string qmpPath, string ppm, string png)
     {
         try
         {
@@ -348,7 +348,7 @@ public static class MorphOsVm
         catch (Exception e) when (e is SocketException or IOException) { return false; }
     }
 
-    private static (int Width, int Height, RgbaImage Image)? Screendump(Qmp qmp, string ppm)
+    internal static (int Width, int Height, RgbaImage Image)? Screendump(Qmp qmp, string ppm)
     {
         if (File.Exists(ppm)) File.Delete(ppm);
         qmp.Execute("screendump", $"{{\"filename\":{JsonSerializer.Serialize(ppm)}}}");

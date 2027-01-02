@@ -35,6 +35,10 @@
     <EmbeddedResource Include="..\..\tools\morphosvm\estype.c" LogicalName="estype-morphos.c" />
     <!-- `esharp morphosvm` runs the VM helper script from the tool's own folder (it finds estype.c next to it). -->
     <None Include="..\..\tools\morphosvm\morphosvm.py;..\..\tools\morphosvm\estype.c;..\..\tools\morphosvm\README.md" Link="morphosvm\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- The native AROS run harness builds this helper for its test CD (src/ESharp.Cli/ArosVm.cs, tools/arosvm/README.md). -->
+    <EmbeddedResource Include="..\..\tools\arosvm\estype.c" LogicalName="estype-aros.c" />
+    <!-- `esharp arosvm fetch` runs the fetch script from the tool's own folder (it needs remaster.sh next to it). -->
+    <None Include="..\..\tools\arosvm\fetch-aros.sh;..\..\tools\arosvm\remaster.sh;..\..\tools\arosvm\estype.c;..\..\tools\arosvm\README.md" Link="arosvm\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- the MUI option tells the user to run this script when MUI is not cached, so it ships in the tool package (the MUI archive itself never does). -->
     <None Include="..\..\tools\mui\fetch-mui.sh;..\..\tools\mui\README.md" Link="mui\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="..\PackageReadme.md" Pack="true" PackagePath="README.md" />

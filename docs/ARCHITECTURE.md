@@ -31,7 +31,7 @@ run, unit tested and debugged on the PC.
 | `src/ESharp.Platform` | The platform layer: `Video`, `Input`, `Sound`, `Dos`, `Mem`, `Heap`, collections, `Gui`, BOOPSI, MUI, IFF, fonts, and the `[AmigaLib]` bindings. Parsed together with user code, with the symbols below choosing the implementation. `Layout.g.cs` holds struct offsets measured per target. |
 | `src/ESharp.Target.Host` | Managed fakes for tests (`HostConsole`, `HostMem`, a fake chip RAM budget). Built with `HOST`. |
 | `src/ESharp.Assets` | The PNG and IFF ILBM readers, PNG writer, colour reduction and dithering, planar packing, WAV and 8SVX reading, font images (`FontImage`, drawn by `ESharp.Platform.BitmapFont`), the `assets.json` to `Assets.g.cs` generator with an incremental `Sync` and the Workbench icon writers. |
-| `src/ESharp.Cli` | The `esharp` command: `new`, `build` (also of an Amiga shared library, `AmigaLibraryStep.cs`), `run`, `test`, `assets`, `addr`, `os4vm`, `morphosvm`, `doctor` (`Doctor.cs`), `precompile` and `verify-package` (`Precompile.cs`). Where a local compiler comes from (`--toolchain`, `ESHARP_TOOLCHAIN_*`, PATH; version check) is `Toolchain.cs`; Docker builds pass the same command line. The FS-UAE, SDL, host, AmigaOS 4.1 VM and MorphOS VM harnesses live here, plus the project template (`ProjectTemplate.cs`). Packs the dotnet tool **AmigaESharp.Tool**. |
+| `src/ESharp.Cli` | The `esharp` command: `new`, `build` (also of an Amiga shared library, `AmigaLibraryStep.cs`), `run`, `test`, `assets`, `addr`, `os4vm`, `morphosvm`, `arosvm`, `doctor` (`Doctor.cs`), `precompile` and `verify-package` (`Precompile.cs`). Where a local compiler comes from (`--toolchain`, `ESHARP_TOOLCHAIN_*`, PATH; version check) is `Toolchain.cs`; Docker builds pass the same command line. The FS-UAE, SDL, host, AmigaOS 4.1 VM, MorphOS VM and native AROS VM (`ArosVm.cs`) harnesses live here, plus the project template (`ProjectTemplate.cs`). Packs the dotnet tool **AmigaESharp.Tool**. |
 | `src/ESharp.Sdk` | Packaging only: **AmigaESharp.Sdk** (Runtime, Platform and Target.Host in `lib/net10.0`, the analyzer in `analyzers/dotnet/cs`, and `buildTransitive/AmigaESharp.Sdk.targets`, the step that makes a class library with `EsLibrary=true` an E# library). |
 | `tests/ESharp.Compiler.Tests` | The unit tests (xUnit). |
 | `samples/` | Programs that double as feature demos and tests (`ok NAME` / `FAIL NAME` lines). |
@@ -138,7 +138,9 @@ Tests that need Docker, the OS4 or MorphOS VM or an SDK skip when it is missing 
 boots the AmigaOS 4.1 VM (`Os4Vm.cs`), with `--target morphos` the MorphOS VM (`MorphOsVm.cs`: the os4 design, with QMP for
 input, screenshots and quit, and the program's output followed in a RAM: file because the MorphOS pipe hands it over only at
 the end), with `--target aros` or `aros-i386` it boots hosted AROS in the `esharp-aros-hosted` image
-(`ArosHosted.cs`, which carries its own run script so the installed tool needs no checkout), and with `--target sdl` it runs the
+(`ArosHosted.cs`, which carries its own run script so the installed tool needs no checkout), with `--aros-vm` added native AROS
+in a QEMU PC VM instead (`ArosVm.cs`: the MorphOS design on a remastered copy of a pinned AROS pc nightly ISO, no hard disk, the
+program on a second CD; tools/arosvm/README.md), and with `--target sdl` it runs the
 SDL build headless. `TestReport` parses the `ok`/`FAIL` lines of both runs and compares them by name: a check that is ok on one
 side and FAIL or missing on the other is a difference, a skipped one is not. `TestReport.Judge` adds the target program's return
 code (each runner records the shell's `RC` after the program: an `RC` file on m68k and AROS, a marker line on the os4 and MorphOS debug
@@ -336,7 +338,7 @@ library's memory given back exactly in the MorphOS VM).
 
 ## Packaging
 
-`dotnet pack ESharp.sln` makes **AmigaESharp.Tool** (the CLI, with the embedded sources, `host/`, `os4vm/`, `morphosvm/` and `mui/` folders)
+`dotnet pack ESharp.sln` makes **AmigaESharp.Tool** (the CLI, with the embedded sources, `host/`, `os4vm/`, `morphosvm/`, `arosvm/` and `mui/` folders)
 and **AmigaESharp.Sdk** at one version (`Directory.Build.props`). `esharp new` writes a csproj that references the Sdk at the
 tool's version. Anything the CLI needs at run time must ship in the tool package, not be read from the repository layout.
 `.github/workflows/release.yml` publishes on pushes to main; nobody publishes by hand (STATUS.md, "NuGet packages").
